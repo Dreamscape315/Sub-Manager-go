@@ -106,30 +106,6 @@ func versionAfter(ua, lower, token string) string {
 	return rest
 }
 
-// LocParts splits the service's "国家 省 市 · 运营商" string into a place
-// (country name dropped when a country code is shown separately) and an ISP.
-type LocParts struct {
-	Place string
-	ISP   string
-}
-
-func splitLocation(loc, countryCode string) LocParts {
-	loc = strings.TrimSpace(loc)
-	if loc == "" {
-		return LocParts{}
-	}
-	place, isp := loc, ""
-	if i := strings.Index(loc, " · "); i >= 0 {
-		place, isp = loc[:i], loc[i+len(" · "):]
-	}
-	if countryCode != "" {
-		if fields := strings.Fields(place); len(fields) > 1 {
-			place = strings.Join(fields[1:], " ")
-		}
-	}
-	return LocParts{Place: place, ISP: isp}
-}
-
 // auditLogRow is one rendered row: consecutive identical pulls (same profile,
 // IP, UA and outcome) are folded together so hourly auto-updates don't flood
 // the table.

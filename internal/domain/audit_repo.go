@@ -182,9 +182,9 @@ func (r *AuditRepo) GetIPGeo(ip string) (*IPGeo, error) {
 	var g IPGeo
 	var isHosting int
 	var updatedAt sql.NullString
-	err := r.db.QueryRow(`SELECT ip, country, region, city, isp, is_hosting, source, updated_at
+	err := r.db.QueryRow(`SELECT ip, country, region, city, isp, is_hosting, net_type, asn, source, updated_at
 		FROM ip_geo_cache WHERE ip = ?`, ip).
-		Scan(&g.IP, &g.Country, &g.Region, &g.City, &g.ISP, &isHosting, &g.Source, &updatedAt)
+		Scan(&g.IP, &g.Country, &g.Region, &g.City, &g.ISP, &isHosting, &g.NetType, &g.ASN, &g.Source, &updatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -197,7 +197,7 @@ func (r *AuditRepo) GetIPGeo(ip string) (*IPGeo, error) {
 }
 
 func (r *AuditRepo) GetAllIPGeoMap() (map[string]IPGeo, error) {
-	rows, err := r.db.Query(`SELECT ip, country, region, city, isp, is_hosting, source, updated_at FROM ip_geo_cache`)
+	rows, err := r.db.Query(`SELECT ip, country, region, city, isp, is_hosting, net_type, asn, source, updated_at FROM ip_geo_cache`)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +207,7 @@ func (r *AuditRepo) GetAllIPGeoMap() (map[string]IPGeo, error) {
 		var g IPGeo
 		var isHosting int
 		var updatedAt sql.NullString
-		if err := rows.Scan(&g.IP, &g.Country, &g.Region, &g.City, &g.ISP, &isHosting, &g.Source, &updatedAt); err != nil {
+		if err := rows.Scan(&g.IP, &g.Country, &g.Region, &g.City, &g.ISP, &isHosting, &g.NetType, &g.ASN, &g.Source, &updatedAt); err != nil {
 			return nil, err
 		}
 		g.IsHosting = isHosting != 0
@@ -221,19 +221,40 @@ func (r *AuditRepo) UpsertIPGeo(g IPGeo) error {
 	if g.UpdatedAt.IsZero() {
 		g.UpdatedAt = time.Now().UTC()
 	}
-	_, err := r.db.Exec(`INSERT INTO ip_geo_cache (ip, country, region, city, isp, is_hosting, source, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := r.db.Exec(`INSERT INTO ip_geo_cache (ip, country, region, city, isp, is_hosting, net_type, asn, source, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(ip) DO UPDATE SET
 			country = excluded.country,
 			region = excluded.region,
 			city = excluded.city,
 			isp = excluded.isp,
 			is_hosting = excluded.is_hosting,
+			net_type = excluded.net_type,
+			asn = excluded.asn,
 			source = excluded.source,
 			updated_at = excluded.updated_at`,
-		g.IP, g.Country, g.Region, g.City, g.ISP, boolToInt(g.IsHosting), g.Source,
+		g.IP, g.Country, g.Region, g.City, g.ISP, boolToInt(g.IsHosting), g.NetType, g.ASN, g.Source,
 		g.UpdatedAt.UTC().Format(time.RFC3339Nano))
 	return err
+}
+
+// ListUnclassifiedGeoIPs returns cached IPs that predate network-type
+// classification (net_type = ”), for a one-off background re-lookup.
+func (r *AuditRepo) ListUnclassifiedGeoIPs() ([]string, error) {
+	rows, err := r.db.Query(`SELECT ip FROM ip_geo_cache WHERE net_type = '' ORDER BY updated_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var ip string
+		if err := rows.Scan(&ip); err != nil {
+			return nil, err
+		}
+		out = append(out, ip)
+	}
+	return out, rows.Err()
 }
 
 // --- KnownSource ---

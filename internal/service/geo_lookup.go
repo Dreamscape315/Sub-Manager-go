@@ -29,9 +29,12 @@ type GeoLookupService struct {
 
 	mu       sync.Mutex
 	inFlight map[string]bool
-	queue    chan geoJob
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+
+	apiMu   sync.Mutex // spaces out ip-api.com calls (free tier: 45 req/min)
+	apiLast time.Time
+	queue   chan geoJob
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
 }
 
 type geoJob struct {
@@ -63,6 +66,37 @@ func (s *GeoLookupService) Start(parent context.Context) {
 			}
 		}
 	}()
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.backfillNetType(ctx)
+	}()
+}
+
+// backfillNetType re-looks-up cached IPs from before network-type
+// classification existed, so old rows get cellular/broadband + ASN too.
+func (s *GeoLookupService) backfillNetType(ctx context.Context) {
+	ips, err := s.repo.ListUnclassifiedGeoIPs()
+	if err != nil || len(ips) == 0 {
+		return
+	}
+	slog.Info("geo backfill: classifying cached IPs", "count", len(ips))
+	for _, ip := range ips {
+		s.mu.Lock()
+		busy := s.inFlight[ip]
+		if !busy {
+			s.inFlight[ip] = true
+		}
+		s.mu.Unlock()
+		if busy {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case s.queue <- geoJob{ip: ip}:
+		}
+	}
 }
 
 func (s *GeoLookupService) Stop() {
@@ -82,7 +116,11 @@ func (s *GeoLookupService) EnsureAsync(ip, country string) {
 	normIP := addr.String()
 
 	if cached, err := s.repo.GetIPGeo(normIP); err == nil && cached != nil {
-		if time.Since(cached.UpdatedAt) < geoCacheTTL {
+		fresh := time.Since(cached.UpdatedAt) < geoCacheTTL
+		if cached.NetType == "" && time.Since(cached.UpdatedAt) > time.Hour {
+			fresh = false
+		}
+		if fresh {
 			return
 		}
 	}
@@ -122,32 +160,73 @@ func (s *GeoLookupService) processJob(ctx context.Context, job geoJob) {
 }
 
 // Lookup performs a live online lookup for a single IP.
+//
+// ip-api.com is always asked (ASN, hosting flag and - for IPv4 - a reliable
+// "mobile" flag). For Chinese IPs the location text comes from ip.zxinc.org,
+// whose IPv6 entries also say whether the address is cellular
+// ("无线基站网络") or fixed broadband ("公众宽带"). Measured on real logs
+// (2026-12-17): ip-api's mobile flag is right for Chinese IPv4 but wrong for
+// IPv6, and zxinc labels IPv6 but not IPv4 - so each covers the other's gap.
 func (s *GeoLookupService) Lookup(ctx context.Context, ip, countryHint string) (domain.IPGeo, error) {
-	if strings.EqualFold(countryHint, "CN") {
-		if g, err := s.lookupZXInc(ctx, ip); err == nil && g.DisplayLocation() != "" {
-			return g, nil
-		}
-		if g, err := s.lookupIPAPI(ctx, ip); err == nil && g.DisplayLocation() != "" {
-			return g, nil
-		}
-		return domain.IPGeo{}, fmt.Errorf("all CN geo providers failed for %s", ip)
+	v6 := domain.IsIPv6(ip)
+	api, mobile, apiErr := s.lookupIPAPI(ctx, ip)
+	china := strings.EqualFold(countryHint, "CN") || (apiErr == nil && api.Country == "中国")
+
+	var zx domain.IPGeo
+	var zxErr error = fmt.Errorf("not queried")
+	if china {
+		zx, zxErr = s.lookupZXInc(ctx, ip)
 	}
 
-	if g, err := s.lookupIPAPI(ctx, ip); err == nil && g.DisplayLocation() != "" {
-		// If ip-api discovers it's actually in China (when countryHint was empty),
-		// prefer ZXInc for better city-level accuracy.
-		if g.Country == "中国" {
-			if cn, cnErr := s.lookupZXInc(ctx, ip); cnErr == nil && cn.DisplayLocation() != "" {
-				cn.IsHosting = g.IsHosting
-				return cn, nil
-			}
+	var g domain.IPGeo
+	switch {
+	case china && zxErr == nil && (zx.Region != "" || zx.ISP != ""):
+		g = zx
+	case apiErr == nil && api.Country != "":
+		g = api
+	case zxErr == nil && (zx.Region != "" || zx.ISP != ""):
+		g = zx
+	default:
+		return domain.IPGeo{}, fmt.Errorf("all geo providers failed for %s (ip-api: %v, zxinc: %v)", ip, apiErr, zxErr)
+	}
+	if apiErr == nil {
+		g.ASN = api.ASN
+		g.IsHosting = api.IsHosting
+	}
+
+	switch {
+	case g.IsHosting:
+		g.NetType = domain.NetHosting
+	case v6 && china && zxErr == nil && domain.NetTypeFromISPLabel(zx.ISP) != "":
+		g.NetType = domain.NetTypeFromISPLabel(zx.ISP)
+	case apiErr == nil && mobile && !v6:
+		g.NetType = domain.NetCellular
+	case v6 && !china && strings.Contains(strings.ToLower(g.ISP), "mobile"):
+		// ip-api's mobile flag misses IPv6; for foreign carriers a "Mobile"
+		// ISP name (e.g. Rakuten Mobile) is the better hint. Not used for
+		// China, where "China Mobile" also sells fixed broadband.
+		g.NetType = domain.NetCellular
+	case apiErr == nil:
+		g.NetType = domain.NetBroadband
+	}
+	g.IP = ip
+	g.UpdatedAt = time.Now().UTC()
+	return g, nil
+}
+
+// waitIPAPI spaces ip-api.com calls ~1.4s apart to stay under 45 req/min.
+func (s *GeoLookupService) waitIPAPI(ctx context.Context) error {
+	s.apiMu.Lock()
+	defer s.apiMu.Unlock()
+	if wait := 1400*time.Millisecond - time.Since(s.apiLast); wait > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
 		}
-		return g, nil
 	}
-	if g, err := s.lookupZXInc(ctx, ip); err == nil && g.DisplayLocation() != "" {
-		return g, nil
-	}
-	return domain.IPGeo{}, fmt.Errorf("all geo providers failed for %s", ip)
+	s.apiLast = time.Now()
+	return nil
 }
 
 func (s *GeoLookupService) lookupZXInc(ctx context.Context, ip string) (domain.IPGeo, error) {
@@ -226,24 +305,27 @@ func cleanZXIncISP(raw string) string {
 	return s
 }
 
-func (s *GeoLookupService) lookupIPAPI(ctx context.Context, ip string) (domain.IPGeo, error) {
-	endpoint := "http://ip-api.com/json/" + url.PathEscape(ip) + "?fields=status,country,regionName,city,isp,hosting&lang=zh-CN"
+func (s *GeoLookupService) lookupIPAPI(ctx context.Context, ip string) (domain.IPGeo, bool, error) {
+	if err := s.waitIPAPI(ctx); err != nil {
+		return domain.IPGeo{}, false, err
+	}
+	endpoint := "http://ip-api.com/json/" + url.PathEscape(ip) + "?fields=status,country,regionName,city,isp,as,mobile,hosting&lang=zh-CN"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return domain.IPGeo{}, err
+		return domain.IPGeo{}, false, err
 	}
 	req.Header.Set("User-Agent", "Sub-Manager-Go/1.0")
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return domain.IPGeo{}, err
+		return domain.IPGeo{}, false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return domain.IPGeo{}, fmt.Errorf("ip-api HTTP %d", resp.StatusCode)
+		return domain.IPGeo{}, false, fmt.Errorf("ip-api HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
 	if err != nil {
-		return domain.IPGeo{}, err
+		return domain.IPGeo{}, false, err
 	}
 
 	var parsed struct {
@@ -252,17 +334,24 @@ func (s *GeoLookupService) lookupIPAPI(ctx context.Context, ip string) (domain.I
 		RegionName string `json:"regionName"`
 		City       string `json:"city"`
 		ISP        string `json:"isp"`
+		AS         string `json:"as"`
+		Mobile     bool   `json:"mobile"`
 		Hosting    bool   `json:"hosting"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return domain.IPGeo{}, err
+		return domain.IPGeo{}, false, err
 	}
 	if parsed.Status != "success" {
-		return domain.IPGeo{}, fmt.Errorf("ip-api status=%s", parsed.Status)
+		return domain.IPGeo{}, false, fmt.Errorf("ip-api status=%s", parsed.Status)
 	}
 
+	asn := strings.TrimSpace(parsed.AS)
+	if sp := strings.IndexByte(asn, ' '); sp > 0 {
+		asn = asn[:sp]
+	}
 	return domain.IPGeo{
 		IP:        ip,
+		ASN:       asn,
 		Country:   strings.TrimSpace(parsed.Country),
 		Region:    strings.TrimSpace(parsed.RegionName),
 		City:      strings.TrimSpace(parsed.City),
@@ -270,7 +359,7 @@ func (s *GeoLookupService) lookupIPAPI(ctx context.Context, ip string) (domain.I
 		IsHosting: parsed.Hosting,
 		Source:    "ip-api",
 		UpdatedAt: time.Now().UTC(),
-	}, nil
+	}, parsed.Mobile, nil
 }
 
 func isPublicAddr(addr netip.Addr) bool {

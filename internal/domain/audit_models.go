@@ -23,7 +23,7 @@ type AccessLog struct {
 type AccessLogFilter struct {
 	Slug       string
 	ClientIP   string
-	StatusCode int  // 0 = any
+	StatusCode int // 0 = any
 	Blocked    *bool
 	Limit      int
 	Offset     int
@@ -37,37 +37,42 @@ type IPGeo struct {
 	City      string
 	ISP       string
 	IsHosting bool
+	NetType   string // NetCellular / NetBroadband / NetHosting, "" = not classified yet
+	ASN       string // e.g. "AS4837"
 	Source    string
 	UpdatedAt time.Time
 }
 
-// DisplayLocation formats a concise human-readable location + ISP string.
+// DisplayLocation formats a normalized one-line location, e.g.
+// "中国 山东 · 联通 · 蜂窝" or "日本 东京都 Minato · SoftBank Corp.". It is
+// also the text REGION_UA known-source rules match against.
 func (g IPGeo) DisplayLocation() string {
 	var locParts []string
 	if g.Country != "" {
 		locParts = append(locParts, g.Country)
 	}
-	if g.Region != "" && g.Region != g.Country {
-		locParts = append(locParts, g.Region)
+	if p := g.Place(); p != "" && p != g.Country {
+		locParts = append(locParts, p)
 	}
-	if g.City != "" && g.City != g.Region && g.City != g.Country {
-		locParts = append(locParts, g.City)
-	}
-	loc := strings.Join(locParts, " ")
-	if g.ISP != "" {
-		if loc != "" {
-			return loc + " · " + g.ISP
+	out := strings.Join(locParts, " ")
+	for _, extra := range []string{g.CarrierName(), g.NetTypeLabel()} {
+		if extra == "" {
+			continue
 		}
-		return g.ISP
+		if out == "" {
+			out = extra
+		} else {
+			out += " · " + extra
+		}
 	}
-	return loc
+	return out
 }
 
 // KnownSourceType enumerates supported matching strategies for known sources.
 const (
-	KnownSourceDDNS      = "DDNS"
-	KnownSourceIP        = "IP"
-	KnownSourceRegionUA  = "REGION_UA"
+	KnownSourceDDNS     = "DDNS"
+	KnownSourceIP       = "IP"
+	KnownSourceRegionUA = "REGION_UA"
 )
 
 // KnownSource tags recognized client sources (e.g. home DDNS, own VPS IP, or region+UA combo).

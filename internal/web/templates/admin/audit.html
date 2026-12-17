@@ -4,8 +4,8 @@
 {{/* auClient: dot = raw User-Agent string. */}}
 {{define "auClient"}}{{$ua := parseUA .}}<span class="au-client au-kind-{{$ua.Kind}}" title="{{if $ua.Raw}}{{$ua.Raw}}{{else}}（没有 User-Agent）{{end}}"><i class="ti ti-{{$ua.Icon}}"></i><span class="au-client-name">{{$ua.Name}}</span>{{if $ua.Version}}<span class="au-client-ver">{{$ua.Version}}</span>{{end}}</span>{{end}}
 
-{{/* auLoc: dict{Loc, CC, Hosting}. */}}
-{{define "auLoc"}}{{$p := splitLocation .Loc .CC}}{{if or $p.Place $p.ISP}}<div class="au-loc"><div class="au-loc-place">{{if .CC}}<span class="au-cc">{{.CC}}</span>{{end}}<span>{{if $p.Place}}{{$p.Place}}{{else}}—{{end}}</span>{{if .Hosting}}<span class="au-tag au-tag-info" title="ip-api 标记为机房 / 代理 / VPN 出口">机房</span>{{end}}</div>{{if $p.ISP}}<div class="au-muted au-loc-isp">{{$p.ISP}}</div>{{end}}</div>{{else}}<span class="au-muted">{{if .CC}}<span class="au-cc">{{.CC}}</span>{{end}}查询中…</span>{{end}}{{end}}
+{{/* auLoc: dict{Geo (domain.IPGeo), CC (CF country code)}. Cellular IPs show only the province: their database city is just where the carrier NAT pool is registered. */}}
+{{define "auLoc"}}{{$g := .Geo}}{{if or $g.Country $g.ISP}}<div class="au-loc"><div class="au-loc-place">{{if .CC}}<span class="au-cc">{{.CC}}</span>{{end}}<span{{if $g.UnreliableCity}} class="au-hint-city" title="IP 库登记在「{{$g.UnreliableCity}}」，但蜂窝 IP 是全省共用的出口，城市不可信"{{end}}>{{if $g.Place}}{{$g.Place}}{{else if $g.Country}}{{$g.Country}}{{else}}—{{end}}</span>{{if $g.NetType}}<span class="au-net au-net-{{$g.NetType}}">{{$g.NetTypeLabel}}</span>{{end}}</div>{{if $g.CarrierName}}<div class="au-muted au-loc-isp" title="{{$g.ISP}}{{if $g.ASN}} · {{$g.ASN}}{{end}}">{{$g.CarrierName}}</div>{{end}}</div>{{else}}<span class="au-muted">{{if .CC}}<span class="au-cc">{{.CC}}</span>{{end}}查询中…</span>{{end}}{{end}}
 
 {{define "page:audit"}}
 <!DOCTYPE html>
@@ -88,6 +88,11 @@
     .au-loc { line-height: 1.35; }
     .au-loc-place { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
     .au-loc-isp { font-size: 0.6875rem; margin-top: 0.1rem; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .au-net { display: inline-block; padding: 0 0.35rem; border-radius: 0.3rem; font-size: 0.625rem; line-height: 1.05rem; font-weight: 500; white-space: nowrap; }
+    .au-net-cellular  { background: oklch(var(--wa) / 0.2);  color: oklch(var(--bc) / 0.8); }
+    .au-net-broadband { background: oklch(var(--bc) / 0.07); color: oklch(var(--bc) / 0.6); }
+    .au-net-hosting   { background: oklch(var(--in) / 0.14); color: oklch(var(--in)); }
+    .au-hint-city { text-decoration: underline dotted oklch(var(--bc) / 0.35); text-underline-offset: 3px; cursor: help; }
     .au-cc { display: inline-block; min-width: 1.6rem; padding: 0 0.25rem; border-radius: 0.25rem; text-align: center; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.625rem; line-height: 1.1rem; background: oklch(var(--bc) / 0.08); color: oklch(var(--bc) / 0.65); }
 
     .au-tag { display: inline-flex; align-items: center; gap: 0.2rem; padding: 0 0.4rem; border-radius: 999px; font-size: 0.6875rem; line-height: 1.15rem; font-weight: 500; white-space: nowrap; }
@@ -255,7 +260,7 @@
             <div class="au-ipcard-grid">
                 <div>
                     <div class="au-label">归属地 / 运营商</div>
-                    {{template "auLoc" dict "Loc" .Location "CC" .Country "Hosting" false}}
+                    {{template "auLoc" dict "Geo" .Geo "CC" .Country}}
                 </div>
                 <div>
                     <div class="au-label">拉过的 Profile（共 {{.TotalCount}} 次）</div>
@@ -311,7 +316,7 @@
                         <a class="au-ip" href="/admin/audit?{{auditQuery "tab" "logs" "ip" .ClientIP}}" title="{{.ClientIP}}">{{.ClientIP}}</a>
                         {{if .KnownName}}<span class="au-known"><i class="ti ti-circle-check"></i>{{.KnownName}}</span>{{end}}
                     </td>
-                    <td>{{template "auLoc" dict "Loc" .Location "CC" .Country "Hosting" .IsHosting}}</td>
+                    <td>{{template "auLoc" dict "Geo" .Geo "CC" .Country}}</td>
                     <td class="au-nowrap">
                         {{if .Blocked}}
                             <span class="au-tag au-tag-er" title="{{.BlockReason}}"><i class="ti ti-ban"></i>已拦截</span>
@@ -386,7 +391,7 @@
             {{range .Slugs}}<a class="au-pill {{if eq $.FilterSlug .}}is-active{{end}} {{if not (containsStr $.ProfileSlugs .)}}is-missing{{end}}" href="/admin/audit?{{auditQuery "tab" "clients" "slug" .}}">{{.}}</a>{{end}}
         </div>
         <span class="au-spacer"></span>
-        <span class="au-hint">
+        <span class="au-hint" title="按「Profile + 网络 + 客户端」归组：蜂窝网络只按省和运营商（同一部手机换城市不拆开），宽带按城市和运营商">
             {{len .Fingerprints}} 种客户端组合 · {{.UnknownFPs}} 个未标记来源{{if .NewFPs}} · <span class="au-tag au-tag-wa">{{.NewFPs}} 个 48 小时内新出现</span>{{end}}
         </span>
     </section>
@@ -426,7 +431,7 @@
                         {{else if .IsNew}}<span class="au-tag au-tag-wa" title="48 小时内第一次出现，且没有匹配任何已知来源">新出现</span>
                         {{else}}<span class="au-muted" style="font-size:.75rem">未标记</span>{{end}}
                     </td>
-                    <td>{{template "auLoc" dict "Loc" .Location "CC" .Country "Hosting" .IsHosting}}</td>
+                    <td>{{template "auLoc" dict "Geo" .Geo "CC" .Country}}</td>
                     <td class="au-num" style="text-align:right; font-weight:600">{{.Count}}</td>
                     <td class="au-num au-muted" style="text-align:right">{{.UniqueIPs}}</td>
                     <td class="au-nowrap">{{template "auTime" .LastSeenAt}}</td>

@@ -113,6 +113,15 @@ CREATE TABLE IF NOT EXISTS ip_block (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ip_block_pattern_slug ON ip_block(pattern, slug);
 `,
 	},
+	{
+		// v2: network access type (cellular / broadband / hosting) and ASN per IP.
+		// Existing rows keep net_type = '' and are re-looked-up in the background.
+		version: 2,
+		sql: `
+ALTER TABLE ip_geo_cache ADD COLUMN net_type TEXT NOT NULL DEFAULT '';
+ALTER TABLE ip_geo_cache ADD COLUMN asn TEXT NOT NULL DEFAULT '';
+`,
+	},
 }
 
 // Open opens (creating if needed) the SQLite file at path and applies the base

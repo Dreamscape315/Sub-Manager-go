@@ -208,6 +208,7 @@ func MatchKnownSource(sources []domain.KnownSource, ip, country, ua string, geo 
 // and current block status for rendering.
 type EnrichedAccessLog struct {
 	domain.AccessLog
+	Geo           domain.IPGeo
 	Location      string
 	IsHosting     bool
 	KnownName     string
@@ -219,6 +220,7 @@ type EnrichedAccessLog struct {
 type ClientFingerprint struct {
 	Slug         string
 	Location     string
+	Geo          domain.IPGeo // most recent IP's geo (location shown for the group)
 	Country      string
 	UserAgent    string
 	KnownName    string
@@ -235,6 +237,7 @@ type ClientFingerprint struct {
 type IPProfileRelation struct {
 	IP           string
 	Country      string
+	Geo          domain.IPGeo
 	Location     string
 	IsHosting    bool
 	KnownName    string
@@ -266,6 +269,7 @@ func (s *AuditService) EnrichLogs(logs []domain.AccessLog, geoMap map[string]dom
 		}
 		e := EnrichedAccessLog{
 			AccessLog: l,
+			Geo:       geo,
 			Location:  loc,
 			IsHosting: geo.IsHosting,
 		}
@@ -284,8 +288,12 @@ func (s *AuditService) EnrichLogs(logs []domain.AccessLog, geoMap map[string]dom
 	return out
 }
 
-// BuildClientFingerprints groups all access logs into (Slug, Location, UA)
+// BuildClientFingerprints groups all access logs into (Slug, network, UA)
 // fingerprints and flags unrecognized combinations first seen within 48 hours.
+// "Network" is IPGeo.NetworkKey: for cellular IPs it deliberately ignores the
+// city (carrier NAT pools are province-wide, so a phone appears in a different
+// city every hour), for broadband it keeps the city so a home's IPv4 and IPv6
+// land together.
 func BuildClientFingerprints(logs []domain.AccessLog, geoMap map[string]domain.IPGeo, sources []domain.KnownSource, now time.Time) []ClientFingerprint {
 	type fpKey struct {
 		slug string
@@ -308,17 +316,19 @@ func BuildClientFingerprints(logs []domain.AccessLog, geoMap map[string]domain.I
 				loc = "未知地区"
 			}
 		}
-		ua := l.UserAgent
-		if ua == "" {
-			ua = "(空 UA)"
+		netKey := geo.NetworkKey()
+		if netKey == "" {
+			netKey = "?|" + loc
 		}
-		k := fpKey{slug: l.Slug, loc: loc, ua: ua}
+		ua := l.UserAgent
+		k := fpKey{slug: l.Slug, loc: netKey, ua: ua}
 		a, ok := grouped[k]
 		if !ok {
 			a = &acc{
 				fp: ClientFingerprint{
 					Slug:        l.Slug,
 					Location:    loc,
+					Geo:         geo,
 					Country:     l.Country,
 					UserAgent:   ua,
 					SampleIP:    l.ClientIP,
@@ -338,6 +348,10 @@ func BuildClientFingerprints(logs []domain.AccessLog, geoMap map[string]domain.I
 		if l.CreatedAt.After(a.fp.LastSeenAt) {
 			a.fp.LastSeenAt = l.CreatedAt
 			a.fp.SampleIP = l.ClientIP
+			a.fp.Geo = geo
+			a.fp.Location = loc
+			a.fp.Country = l.Country
+			a.fp.IsHosting = geo.IsHosting
 		}
 		if a.fp.KnownName == "" {
 			if m := MatchKnownSource(sources, l.ClientIP, l.Country, l.UserAgent, geo); m != nil {
@@ -373,6 +387,7 @@ func BuildIPRelation(ip string, logs []domain.AccessLog, geoMap map[string]domai
 	rel := &IPProfileRelation{
 		IP:          ip,
 		Country:     logs[0].Country,
+		Geo:         geo,
 		Location:    geo.DisplayLocation(),
 		IsHosting:   geo.IsHosting,
 		TotalCount:  len(logs),

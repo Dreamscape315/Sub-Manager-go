@@ -29,17 +29,6 @@ func TestParseUA(t *testing.T) {
 	}
 }
 
-func TestSplitLocation(t *testing.T) {
-	got := splitLocation("中国 山东 泰安 · 联通", "CN")
-	if got.Place != "山东 泰安" || got.ISP != "联通" {
-		t.Errorf("got %+v", got)
-	}
-	got = splitLocation("JP", "")
-	if got.Place != "JP" || got.ISP != "" {
-		t.Errorf("got %+v", got)
-	}
-}
-
 func TestFoldLogRows(t *testing.T) {
 	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
 	mk := func(slug, ip string, min int) service.EnrichedAccessLog {
