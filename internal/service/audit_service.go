@@ -238,7 +238,8 @@ type IPProfileRelation struct {
 	Location     string
 	IsHosting    bool
 	KnownName    string
-	IsBlockedNow bool
+	IsBlockedNow bool     // blocked globally (every profile)
+	BlockedSlugs []string // profiles this IP is blocked on individually
 	TotalCount   int
 	Slugs        []SlugCount
 	UserAgents   []string
@@ -411,9 +412,13 @@ func BuildIPRelation(ip string, logs []domain.AccessLog, geoMap map[string]domai
 	sort.Strings(rel.UserAgents)
 
 	for _, b := range blocks {
-		if b.Enabled && MatchIPPattern(ip, b.Pattern) {
+		if !b.Enabled || !MatchIPPattern(ip, b.Pattern) {
+			continue
+		}
+		if b.Slug == "" {
 			rel.IsBlockedNow = true
-			break
+		} else {
+			rel.BlockedSlugs = append(rel.BlockedSlugs, b.Slug)
 		}
 	}
 	return rel

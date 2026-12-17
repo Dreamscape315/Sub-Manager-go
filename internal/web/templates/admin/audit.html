@@ -1,3 +1,12 @@
+{{/* auTime: dot = time.Time. Rendered client-side as "今天 21:35" / "昨天 09:02" / "12-15 13:46" with the full local time on hover. */}}
+{{define "auTime"}}{{if isZeroTime .}}<span>—</span>{{else}}<time class="au-ts" data-ts="{{tsAttr .}}">…</time>{{end}}{{end}}
+
+{{/* auClient: dot = raw User-Agent string. */}}
+{{define "auClient"}}{{$ua := parseUA .}}<span class="au-client au-kind-{{$ua.Kind}}" title="{{if $ua.Raw}}{{$ua.Raw}}{{else}}（没有 User-Agent）{{end}}"><i class="ti ti-{{$ua.Icon}}"></i><span class="au-client-name">{{$ua.Name}}</span>{{if $ua.Version}}<span class="au-client-ver">{{$ua.Version}}</span>{{end}}</span>{{end}}
+
+{{/* auLoc: dict{Loc, CC, Hosting}. */}}
+{{define "auLoc"}}{{$p := splitLocation .Loc .CC}}{{if or $p.Place $p.ISP}}<div class="au-loc"><div class="au-loc-place">{{if .CC}}<span class="au-cc">{{.CC}}</span>{{end}}<span>{{if $p.Place}}{{$p.Place}}{{else}}—{{end}}</span>{{if .Hosting}}<span class="au-tag au-tag-info" title="ip-api 标记为机房 / 代理 / VPN 出口">机房</span>{{end}}</div>{{if $p.ISP}}<div class="au-muted au-loc-isp">{{$p.ISP}}</div>{{end}}</div>{{else}}<span class="au-muted">{{if .CC}}<span class="au-cc">{{.CC}}</span>{{end}}查询中…</span>{{end}}{{end}}
+
 {{define "page:audit"}}
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -7,621 +16,622 @@
 {{template "nav" .}}
 
 <style>
-    /* Scoped layout utilities for audit page (DaisyUI 4 oklch + independent of prebuilt tailwind.css purge list). */
-    .audit-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; }
-    .audit-tabs { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.25rem; border-radius: var(--rounded-btn, 0.5rem); }
-    .audit-tab { display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.375rem 0.875rem; border-radius: var(--rounded-btn, 0.5rem); font-size: 0.875rem; white-space: nowrap; transition: background-color 0.15s, color 0.15s; opacity: 0.75; }
-    .audit-tab:hover { opacity: 1; background: oklch(var(--b2) / 0.8); }
-    .audit-tab.is-active { opacity: 1; font-weight: 600; background: oklch(var(--p) / 1); color: oklch(var(--pc) / 1); }
-    .audit-filter-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.75rem; }
-    .audit-field { display: flex; flex-direction: column; gap: 0.25rem; }
-    .audit-field-label { font-size: 0.75rem; opacity: 0.7; }
-    .audit-table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-    .audit-table { width: 100%; border-collapse: collapse; table-layout: auto; }
-    .audit-table th, .audit-table td { vertical-align: middle; padding: 0.625rem 0.625rem; text-align: left; }
-    .audit-table th { white-space: nowrap; font-size: 0.75rem; opacity: 0.7; border-bottom: 1px solid oklch(var(--bc) / 0.12); }
-    .audit-table tbody tr { border-bottom: 1px solid oklch(var(--bc) / 0.08); }
-    .audit-table tbody tr:last-child { border-bottom: 0; }
-    .audit-nowrap { white-space: nowrap; }
-    .audit-ip-cell { max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.75rem; }
-    .audit-loc-cell { min-width: 8.5rem; max-width: 14rem; font-size: 0.75rem; line-height: 1.4; word-break: break-word; }
-    .audit-ua-cell { max-width: 13rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.75rem; }
-    .audit-ua-chip { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 0.375rem; border: 1px solid oklch(var(--bc) / 0.2); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.75rem; line-height: 1.35; word-break: break-all; }
-    .audit-actions { white-space: nowrap; text-align: right !important; }
-    .audit-actions-inner { display: inline-flex; align-items: center; gap: 0.25rem; justify-content: flex-end; }
-    .audit-grid-2 { display: grid; gap: 1.5rem; grid-template-columns: 1fr; }
-    @media (min-width: 1024px) { .audit-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-    .audit-grid-form-2 { display: grid; gap: 0.75rem; grid-template-columns: 1fr; }
-    @media (min-width: 640px) { .audit-grid-form-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-    .audit-grid-form-3 { display: grid; gap: 0.75rem; grid-template-columns: 1fr; }
-    @media (min-width: 640px) { .audit-grid-form-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-    .audit-grid-info-3 { display: grid; gap: 1rem; grid-template-columns: 1fr; }
-    @media (min-width: 768px) { .audit-grid-info-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-    .audit-rule-item { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 0.75rem; padding: 0.75rem; border-radius: var(--rounded-box, 0.75rem); border: 1px solid oklch(var(--bc) / 0.15); }
-    .audit-rule-item.is-disabled { opacity: 0.5; }
-    .audit-form-box { display: flex; flex-direction: column; gap: 0.75rem; padding: 1rem; border-radius: var(--rounded-box, 0.75rem); background: oklch(var(--b2) / 0.65); }
-    .audit-empty { padding: 2.5rem 1rem; text-align: center; opacity: 0.55; font-size: 0.875rem; }
-    .audit-row-blocked { background: oklch(var(--er) / 0.08); }
-    .audit-pagination { display: flex; align-items: center; justify-content: space-between; padding: 0.75rem 1rem; border-top: 1px solid oklch(var(--bc) / 0.1); font-size: 0.75rem; }
+    /* Scoped styles for the audit page. The prebuilt tailwind.css is purged, so
+       layout utilities used here live in this block instead (DaisyUI 4 = oklch vars). */
+    .au-page { display: flex; flex-direction: column; gap: 1.25rem; }
+    .au-header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 1rem; }
+    .au-sub { font-size: 0.875rem; color: oklch(var(--bc) / 0.6); margin-top: 0.25rem; }
+    .au-muted { color: oklch(var(--bc) / 0.55); }
+    .au-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .au-num { font-variant-numeric: tabular-nums; }
+
+    /* Tabs */
+    .au-tabs { display: inline-flex; gap: 0.25rem; padding: 0.25rem; border-radius: 0.75rem; background: oklch(var(--b1)); box-shadow: 0 1px 2px oklch(0 0 0 / 0.06); }
+    .au-tab { display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.4rem 0.9rem; border-radius: 0.55rem; font-size: 0.875rem; white-space: nowrap; color: oklch(var(--bc) / 0.7); transition: background-color .15s, color .15s; }
+    .au-tab:hover { color: oklch(var(--bc)); background: oklch(var(--b2)); }
+    .au-tab.is-active { color: oklch(var(--pc)); background: oklch(var(--p)); font-weight: 600; }
+
+    /* Stat strip */
+    .au-stats { display: grid; gap: 0.75rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    @media (min-width: 900px) { .au-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+    .au-stat { display: flex; align-items: center; gap: 0.875rem; padding: 0.875rem 1rem; border-radius: 0.875rem; background: oklch(var(--b1)); box-shadow: 0 1px 2px oklch(0 0 0 / 0.06); border: 1px solid transparent; transition: border-color .15s; }
+    a.au-stat:hover { border-color: oklch(var(--bc) / 0.15); }
+    .au-stat-icon { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; border-radius: 0.625rem; font-size: 1.15rem; flex-shrink: 0; }
+    .au-stat-value { font-size: 1.375rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+    .au-stat-label { font-size: 0.75rem; color: oklch(var(--bc) / 0.6); margin-top: 0.125rem; }
+    .au-tone-p  { background: oklch(var(--p) / 0.12);  color: oklch(var(--p)); }
+    .au-tone-in { background: oklch(var(--in) / 0.14); color: oklch(var(--in)); }
+    .au-tone-wa { background: oklch(var(--wa) / 0.18); color: oklch(var(--wac, var(--bc))); }
+    .au-tone-er { background: oklch(var(--er) / 0.12); color: oklch(var(--er)); }
+
+    /* Card + toolbar */
+    .au-card { background: oklch(var(--b1)); border-radius: 1rem; box-shadow: 0 1px 2px oklch(0 0 0 / 0.06); overflow: hidden; }
+    .au-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding: 0.75rem 1rem; border-bottom: 1px solid oklch(var(--bc) / 0.08); }
+    .au-toolbar form { display: contents; }
+    .au-spacer { flex: 1 1 auto; }
+    .au-check { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.8125rem; cursor: pointer; white-space: nowrap; }
+    .au-count { font-size: 0.75rem; color: oklch(var(--bc) / 0.55); white-space: nowrap; }
+
+    /* Table */
+    .au-table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .au-table { width: 100%; min-width: 960px; border-collapse: collapse; font-size: 0.8125rem; }
+    .au-table th { position: sticky; top: 0; text-align: left; font-weight: 500; font-size: 0.75rem; color: oklch(var(--bc) / 0.55); padding: 0.55rem 0.75rem; background: oklch(var(--b2) / 0.6); white-space: nowrap; }
+    .au-table td { padding: 0.6rem 0.75rem; vertical-align: middle; border-top: 1px solid oklch(var(--bc) / 0.07); }
+    .au-table tbody tr { transition: background-color .1s; }
+    .au-table tbody tr:hover { background: oklch(var(--b2) / 0.55); }
+    .au-table tr.is-failed td:first-child { box-shadow: inset 3px 0 0 oklch(var(--er) / 0.7); }
+    .au-col-time { width: 8.5rem; white-space: nowrap; }
+    .au-col-act { width: 2.75rem; text-align: right; }
+    .au-col-ip { width: 13rem; }
+    .au-col-res { width: 6.5rem; }
+    .au-nowrap { white-space: nowrap; }
+
+    .au-time-main { font-variant-numeric: tabular-nums; }
+    .au-repeat { display: inline-flex; align-items: center; gap: 0.25rem; margin-top: 0.15rem; font-size: 0.6875rem; color: oklch(var(--bc) / 0.55); }
+    .au-repeat b { font-weight: 600; color: oklch(var(--bc) / 0.75); }
+
+    .au-slug { display: inline-block; padding: 0.1rem 0.45rem; border-radius: 0.375rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.75rem; background: oklch(var(--b2)); color: oklch(var(--bc) / 0.85); }
+    a.au-slug:hover { background: oklch(var(--b3)); }
+    .au-slug.is-missing { text-decoration: line-through; color: oklch(var(--bc) / 0.5); }
+
+    .au-client { display: inline-flex; align-items: center; gap: 0.4rem; white-space: nowrap; }
+    .au-client .ti { font-size: 1rem; color: oklch(var(--bc) / 0.55); }
+    .au-client-name { font-weight: 500; }
+    .au-client-ver { font-size: 0.6875rem; color: oklch(var(--bc) / 0.5); font-variant-numeric: tabular-nums; }
+    .au-kind-bot .ti, .au-kind-bot .au-client-name { color: oklch(var(--wa)); }
+    .au-kind-tool .au-client-name, .au-kind-browser .au-client-name, .au-kind-empty .au-client-name { color: oklch(var(--bc) / 0.7); font-weight: 400; }
+
+    .au-ip { display: block; max-width: 15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.75rem; color: oklch(var(--bc) / 0.85); }
+    a.au-ip:hover { color: oklch(var(--p)); text-decoration: underline; }
+    .au-known { display: inline-flex; align-items: center; gap: 0.25rem; margin-top: 0.2rem; font-size: 0.6875rem; font-weight: 500; color: oklch(var(--su)); }
+
+    .au-loc { line-height: 1.35; }
+    .au-loc-place { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
+    .au-loc-isp { font-size: 0.6875rem; margin-top: 0.1rem; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .au-cc { display: inline-block; min-width: 1.6rem; padding: 0 0.25rem; border-radius: 0.25rem; text-align: center; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.625rem; line-height: 1.1rem; background: oklch(var(--bc) / 0.08); color: oklch(var(--bc) / 0.65); }
+
+    .au-tag { display: inline-flex; align-items: center; gap: 0.2rem; padding: 0 0.4rem; border-radius: 999px; font-size: 0.6875rem; line-height: 1.15rem; font-weight: 500; white-space: nowrap; }
+    .au-tag-su { background: oklch(var(--su) / 0.14); color: oklch(var(--su)); }
+    .au-tag-er { background: oklch(var(--er) / 0.12); color: oklch(var(--er)); }
+    .au-tag-wa { background: oklch(var(--wa) / 0.2);  color: oklch(var(--bc) / 0.85); }
+    .au-tag-info { background: oklch(var(--in) / 0.14); color: oklch(var(--in)); }
+    .au-tag-ghost { background: oklch(var(--bc) / 0.07); color: oklch(var(--bc) / 0.65); }
+    .au-ok { color: oklch(var(--su) / 0.8); font-size: 0.75rem; display: inline-flex; align-items: center; gap: 0.2rem; }
+
+    .au-act-btn { display: inline-grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: 0.5rem; color: oklch(var(--bc) / 0.45); opacity: 0; transition: opacity .1s, background-color .1s, color .1s; }
+    .au-table tbody tr:hover .au-act-btn, .au-act-btn:focus-visible { opacity: 1; }
+    .au-act-btn:hover { background: oklch(var(--er) / 0.12); color: oklch(var(--er)); }
+    @media (hover: none) { .au-act-btn { opacity: 1; } }
+    .au-locked { color: oklch(var(--er) / 0.7); font-size: 0.95rem; }
+
+    .au-pager { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.65rem 1rem; border-top: 1px solid oklch(var(--bc) / 0.08); font-size: 0.75rem; color: oklch(var(--bc) / 0.6); }
+    .au-empty { padding: 3rem 1rem; text-align: center; color: oklch(var(--bc) / 0.5); font-size: 0.875rem; }
+    .au-empty .ti { font-size: 2rem; display: block; margin-bottom: 0.5rem; }
+
+    /* IP detail panel */
+    .au-ipcard { padding: 1rem 1.25rem; border-bottom: 1px solid oklch(var(--bc) / 0.08); background: oklch(var(--p) / 0.04); }
+    .au-ipcard-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+    .au-ipcard-ip { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 700; font-size: 1rem; word-break: break-all; }
+    .au-ipcard-grid { display: grid; gap: 1rem; margin-top: 0.875rem; grid-template-columns: 1fr; }
+    @media (min-width: 768px) { .au-ipcard-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+    .au-label { font-size: 0.6875rem; color: oklch(var(--bc) / 0.55); margin-bottom: 0.3rem; }
+    .au-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+    .au-chip { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.15rem 0.5rem; border-radius: 0.4rem; font-size: 0.75rem; background: oklch(var(--b1)); border: 1px solid oklch(var(--bc) / 0.12); }
+    .au-stack { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.8125rem; }
+
+    /* Clients */
+    .au-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; }
+    .au-pills { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+    .au-pill { padding: 0.25rem 0.7rem; border-radius: 999px; font-size: 0.75rem; background: oklch(var(--b1)); border: 1px solid oklch(var(--bc) / 0.1); color: oklch(var(--bc) / 0.75); white-space: nowrap; }
+    .au-pill:hover { border-color: oklch(var(--bc) / 0.3); }
+    .au-pill.is-active { background: oklch(var(--n)); color: oklch(var(--nc)); border-color: transparent; }
+    .au-pill.is-missing { text-decoration: line-through; }
+    .au-group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; padding: 0.8rem 1rem; border-bottom: 1px solid oklch(var(--bc) / 0.08); }
+    .au-group-title { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 700; font-size: 0.95rem; }
+    .au-group-meta { font-size: 0.75rem; color: oklch(var(--bc) / 0.55); }
+    .au-group-link { margin-left: auto; font-size: 0.75rem; color: oklch(var(--bc) / 0.6); display: inline-flex; align-items: center; gap: 0.2rem; }
+    .au-group-link:hover { color: oklch(var(--p)); }
+    .au-hint { font-size: 0.75rem; color: oklch(var(--bc) / 0.55); }
+
+    /* Rules */
+    .au-rules { display: grid; gap: 1.25rem; grid-template-columns: 1fr; }
+    @media (min-width: 1024px) { .au-rules { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .au-rules-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; padding: 1rem 1.25rem 0.75rem; }
+    .au-rules-title { display: flex; align-items: center; gap: 0.5rem; font-weight: 600; }
+    .au-form { display: flex; flex-direction: column; gap: 0.625rem; margin: 0 1.25rem 1rem; padding: 0.875rem; border-radius: 0.75rem; background: oklch(var(--b2) / 0.7); }
+    .au-form-row { display: grid; gap: 0.625rem; grid-template-columns: 1fr; }
+    @media (min-width: 640px) { .au-form-row.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .au-form-row.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    .au-field { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
+    .au-field > span { font-size: 0.6875rem; color: oklch(var(--bc) / 0.6); }
+    .au-form-foot { display: flex; gap: 0.5rem; }
+    .au-form-foot input { flex: 1 1 auto; min-width: 0; }
+    .au-rule { display: flex; align-items: center; gap: 0.75rem; padding: 0.7rem 1.25rem; border-top: 1px solid oklch(var(--bc) / 0.07); }
+    .au-rule.is-off .au-rule-body { opacity: 0.45; }
+    .au-rule-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 0.2rem; }
+    .au-rule-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+    .au-rule-name { font-weight: 600; font-size: 0.875rem; }
+    .au-rule-detail { font-size: 0.75rem; color: oklch(var(--bc) / 0.6); word-break: break-all; }
+    .au-rule-tools { display: flex; align-items: center; gap: 0.25rem; flex-shrink: 0; }
+    .au-icon-btn { display: inline-grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: 0.5rem; color: oklch(var(--bc) / 0.55); }
+    .au-icon-btn:hover { background: oklch(var(--b2)); color: oklch(var(--bc)); }
+    .au-icon-btn.is-danger:hover { background: oklch(var(--er) / 0.12); color: oklch(var(--er)); }
+
+    /* Block dialog */
+    .au-scope { display: flex; flex-direction: column; gap: 0.5rem; }
+    .au-scope label { display: flex; align-items: flex-start; gap: 0.6rem; padding: 0.65rem 0.8rem; border-radius: 0.6rem; border: 1px solid oklch(var(--bc) / 0.12); cursor: pointer; }
+    .au-scope label:has(input:checked) { border-color: oklch(var(--er) / 0.6); background: oklch(var(--er) / 0.06); }
+    .au-scope small { display: block; font-size: 0.75rem; color: oklch(var(--bc) / 0.55); margin-top: 0.1rem; }
 </style>
 
-<main class="container mx-auto max-w-7xl px-4 py-6 space-y-6">
+<main class="container mx-auto max-w-7xl px-4 py-6" x-data="auditPage()">
+<div class="au-page">
 
-    <!-- 顶栏 + Tab 切换 -->
-    <div class="audit-header">
+    <div class="au-header">
         <div>
             <h1 class="text-2xl font-bold tracking-tight">拉取审计</h1>
-            <p class="text-sm text-base-content/60 mt-1">查看订阅拉取记录、客户端画像，管理已知来源（含 DDNS）与 IP 封禁</p>
+            <p class="au-sub">谁在什么时候、从哪里、用什么客户端拉了哪个订阅</p>
         </div>
-        <div role="tablist" class="audit-tabs bg-base-100 shadow">
-            <a role="tab" href="/admin/audit?tab=logs"
-               class="audit-tab {{if eq .Tab "logs"}}is-active{{end}}">
-                <i class="ti ti-list-details"></i> 拉取记录
-            </a>
-            <a role="tab" href="/admin/audit?tab=clients"
-               class="audit-tab {{if eq .Tab "clients"}}is-active{{end}}">
-                <i class="ti ti-devices"></i> 客户端画像
-            </a>
-            <a role="tab" href="/admin/audit?tab=rules"
-               class="audit-tab {{if eq .Tab "rules"}}is-active{{end}}">
-                <i class="ti ti-shield-lock"></i> 已知来源与封禁
-            </a>
-        </div>
+        <nav class="au-tabs" role="tablist">
+            <a role="tab" href="/admin/audit?tab=logs" class="au-tab {{if eq .Tab "logs"}}is-active{{end}}"><i class="ti ti-list-details"></i>拉取记录</a>
+            <a role="tab" href="/admin/audit?tab=clients" class="au-tab {{if eq .Tab "clients"}}is-active{{end}}"><i class="ti ti-devices"></i>客户端</a>
+            <a role="tab" href="/admin/audit?tab=rules" class="au-tab {{if eq .Tab "rules"}}is-active{{end}}"><i class="ti ti-shield-lock"></i>来源与封禁</a>
+        </nav>
     </div>
 
-    {{if eq .Tab "logs"}}
-    <!-- ==================== TAB 1: 拉取记录 ==================== -->
-    <section class="card bg-base-100 shadow">
-        <div class="card-body p-4">
-            <form method="get" action="/admin/audit" class="audit-filter-form">
+{{if eq .Tab "logs"}}
+    <!-- ==================== 拉取记录 ==================== -->
+    <section class="au-stats">
+        <div class="au-stat">
+            <div class="au-stat-icon au-tone-p"><i class="ti ti-download"></i></div>
+            <div><div class="au-stat-value">{{.Stats.Pulls}}</div><div class="au-stat-label">24 小时拉取次数</div></div>
+        </div>
+        <div class="au-stat">
+            <div class="au-stat-icon au-tone-in"><i class="ti ti-network"></i></div>
+            <div><div class="au-stat-value">{{.Stats.UniqueIPs}}</div><div class="au-stat-label">24 小时独立 IP</div></div>
+        </div>
+        <a class="au-stat" href="/admin/audit?tab=logs&unknown=1" title="只看未标记来源的记录">
+            <div class="au-stat-icon au-tone-wa"><i class="ti ti-help-hexagon"></i></div>
+            <div><div class="au-stat-value">{{.Stats.Unknown}}</div><div class="au-stat-label">24 小时未知来源</div></div>
+        </a>
+        <a class="au-stat" href="/admin/audit?tab=logs&status=404" title="只看 404 / 被拦截的记录">
+            <div class="au-stat-icon au-tone-er"><i class="ti ti-alert-octagon"></i></div>
+            <div><div class="au-stat-value">{{.Stats.Failed}}</div><div class="au-stat-label">24 小时 404 / 拦截</div></div>
+        </a>
+    </section>
+
+    <section class="au-card">
+        <div class="au-toolbar">
+            <form method="get" action="/admin/audit">
                 <input type="hidden" name="tab" value="logs">
-                <div class="audit-field">
-                    <label class="audit-field-label">Profile</label>
-                    <select name="slug" class="select select-bordered select-sm">
-                        <option value="">全部 Profile</option>
-                        {{range .Slugs}}
-                        <option value="{{.}}" {{if eq $.FilterSlug .}}selected{{end}}>{{.}}</option>
-                        {{end}}
-                    </select>
-                </div>
-                <div class="audit-field">
-                    <label class="audit-field-label">IP 地址</label>
-                    <input type="text" name="ip" value="{{.FilterIP}}" placeholder="精确匹配 IP"
-                           class="input input-bordered input-sm font-mono w-40">
-                </div>
-                <div class="audit-field">
-                    <label class="audit-field-label">状态</label>
-                    <select name="status" class="select select-bordered select-sm">
-                        <option value="" {{if eq .FilterStatus ""}}selected{{end}}>全部</option>
-                        <option value="200" {{if eq .FilterStatus "200"}}selected{{end}}>200 成功</option>
-                        <option value="404" {{if eq .FilterStatus "404"}}selected{{end}}>404 未找到/拒绝</option>
-                        <option value="blocked" {{if eq .FilterStatus "blocked"}}selected{{end}}>仅已封禁拦截</option>
-                    </select>
-                </div>
-                <label class="label cursor-pointer gap-2" style="padding: 0 0.25rem; height: 2rem;">
-                    <input type="checkbox" name="unknown" value="1" class="checkbox checkbox-sm checkbox-warning"
-                           {{if .OnlyUnknown}}checked{{end}}>
-                    <span class="label-text text-sm">仅看未知来源</span>
+                {{if not .Fold}}<input type="hidden" name="expand" value="1">{{end}}
+                <select name="slug" class="select select-bordered select-sm" onchange="this.form.requestSubmit()" aria-label="Profile">
+                    <option value="">全部 Profile</option>
+                    {{range .Slugs}}<option value="{{.}}" {{if eq $.FilterSlug .}}selected{{end}}>{{.}}</option>{{end}}
+                </select>
+                <select name="status" class="select select-bordered select-sm" onchange="this.form.requestSubmit()" aria-label="结果">
+                    <option value="" {{if eq .FilterStatus ""}}selected{{end}}>全部结果</option>
+                    <option value="200" {{if eq .FilterStatus "200"}}selected{{end}}>成功 (200)</option>
+                    <option value="404" {{if eq .FilterStatus "404"}}selected{{end}}>失败 (404)</option>
+                    <option value="blocked" {{if eq .FilterStatus "blocked"}}selected{{end}}>被拦截</option>
+                </select>
+                <label class="input input-bordered input-sm flex items-center gap-2" style="width: 13rem;">
+                    <i class="ti ti-search au-muted"></i>
+                    <input type="text" name="ip" value="{{.FilterIP}}" placeholder="按 IP 查找，回车" class="grow au-mono" style="min-width:0">
                 </label>
-                <button type="submit" class="btn btn-primary btn-sm gap-1">
-                    <i class="ti ti-filter"></i> 筛选
-                </button>
+                <label class="au-check">
+                    <input type="checkbox" name="unknown" value="1" class="checkbox checkbox-xs" {{if .OnlyUnknown}}checked{{end}} onchange="this.form.requestSubmit()">
+                    只看未知来源
+                </label>
                 {{if or .FilterSlug .FilterIP .FilterStatus .OnlyUnknown}}
-                <a href="/admin/audit?tab=logs" class="btn btn-ghost btn-sm">重置</a>
+                <a href="/admin/audit?tab=logs{{if not .Fold}}&expand=1{{end}}" class="btn btn-ghost btn-xs gap-1"><i class="ti ti-x"></i>清除筛选</a>
                 {{end}}
-                <div class="ml-auto text-xs opacity-60" style="line-height: 2rem;">
-                    共 {{.TotalCount}} 条记录
+            </form>
+            <span class="au-spacer"></span>
+            <a class="au-check" href="/admin/audit?{{auditQuery "tab" "logs" "slug" .FilterSlug "ip" .FilterIP "status" .FilterStatus "unknown" (or (and .OnlyUnknown "1") "") "expand" (or (and .Fold "1") "")}}"
+               title="把同一客户端连续的重复拉取合并成一行">
+                <input type="checkbox" class="toggle toggle-xs" {{if .Fold}}checked{{end}} tabindex="-1" style="pointer-events:none">
+                合并重复
+            </a>
+            <span class="au-count">共 {{.TotalCount}} 条</span>
+        </div>
+
+        {{with .IPRelation}}
+        <div class="au-ipcard">
+            <div class="au-ipcard-head">
+                <i class="ti ti-map-pin text-primary"></i>
+                <span class="au-ipcard-ip">{{.IP}}</span>
+                {{if .KnownName}}<span class="au-tag au-tag-su"><i class="ti ti-check"></i>{{.KnownName}}</span>{{else}}<span class="au-tag au-tag-wa">未知来源</span>{{end}}
+                {{if .IsHosting}}<span class="au-tag au-tag-info">机房 / 代理</span>{{end}}
+                {{if .IsBlockedNow}}<span class="au-tag au-tag-er"><i class="ti ti-lock"></i>已全局封禁</span>
+                {{else}}{{range .BlockedSlugs}}<span class="au-tag au-tag-wa"><i class="ti ti-lock"></i>已在 {{.}} 封禁</span>{{end}}{{end}}
+                <span class="au-spacer"></span>
+                {{if not .IsBlockedNow}}
+                <button type="button" class="btn btn-outline btn-error btn-xs gap-1"
+                        data-ip="{{.IP}}" data-slug="" data-loc="{{.Location}}" @click="openBlock($el.dataset)">
+                    <i class="ti ti-ban"></i>封禁此 IP
+                </button>
+                {{end}}
+            </div>
+            <div class="au-ipcard-grid">
+                <div>
+                    <div class="au-label">归属地 / 运营商</div>
+                    {{template "auLoc" dict "Loc" .Location "CC" .Country "Hosting" false}}
+                </div>
+                <div>
+                    <div class="au-label">拉过的 Profile（共 {{.TotalCount}} 次）</div>
+                    <div class="au-chips">
+                        {{$ip := .IP}}
+                        {{range .Slugs}}<a class="au-slug" href="/admin/audit?{{auditQuery "tab" "logs" "slug" .Slug "ip" $ip}}">{{.Slug}} ×{{.Count}}</a>{{end}}
+                    </div>
+                </div>
+                <div>
+                    <div class="au-label">用过的客户端</div>
+                    <div class="au-chips">{{range .UserAgents}}<span class="au-chip">{{template "auClient" .}}</span>{{end}}</div>
+                </div>
+                <div class="au-stack">
+                    <div class="au-label" style="margin:0">首次 / 最近</div>
+                    <span><span class="au-muted">首次</span> {{template "auTime" .FirstSeenAt}}</span>
+                    <span><span class="au-muted">最近</span> {{template "auTime" .LastSeenAt}}</span>
+                </div>
+            </div>
+        </div>
+        {{end}}
+
+        {{if not .Rows}}
+        <div class="au-empty"><i class="ti ti-history"></i>没有符合条件的拉取记录</div>
+        {{else}}
+        <div class="au-table-wrap">
+            <table class="au-table">
+                <thead>
+                <tr>
+                    <th class="au-col-time">时间</th>
+                    <th>Profile</th>
+                    <th>客户端</th>
+                    <th class="au-col-ip">IP / 来源</th>
+                    <th>归属地 / 运营商</th>
+                    <th class="au-col-res">结果</th>
+                    <th class="au-col-act"></th>
+                </tr>
+                </thead>
+                <tbody>
+                {{range .Rows}}
+                <tr class="{{if or .Blocked (ne .StatusCode 200)}}is-failed{{end}}">
+                    <td class="au-col-time">
+                        <div class="au-time-main">{{template "auTime" .CreatedAt}}</div>
+                        {{if gt .Count 1}}
+                        <div class="au-repeat" title="连续 {{.Count}} 次相同拉取（同 Profile、IP、客户端）"><i class="ti ti-stack-2"></i><b>×{{.Count}}</b><span class="au-repeat-from">自 {{template "auTime" .FirstAt}}</span></div>
+                        {{end}}
+                    </td>
+                    <td class="au-nowrap">
+                        <a href="/admin/audit?{{auditQuery "tab" "logs" "slug" .Slug}}"
+                           class="au-slug {{if and (ne .StatusCode 200) (not .Blocked)}}is-missing{{end}}">{{.Slug}}</a>
+                    </td>
+                    <td>{{template "auClient" .UserAgent}}</td>
+                    <td>
+                        <a class="au-ip" href="/admin/audit?{{auditQuery "tab" "logs" "ip" .ClientIP}}" title="{{.ClientIP}}">{{.ClientIP}}</a>
+                        {{if .KnownName}}<span class="au-known"><i class="ti ti-circle-check"></i>{{.KnownName}}</span>{{end}}
+                    </td>
+                    <td>{{template "auLoc" dict "Loc" .Location "CC" .Country "Hosting" .IsHosting}}</td>
+                    <td class="au-nowrap">
+                        {{if .Blocked}}
+                            <span class="au-tag au-tag-er" title="{{.BlockReason}}"><i class="ti ti-ban"></i>已拦截</span>
+                        {{else if eq .StatusCode 200}}
+                            <span class="au-ok"><i class="ti ti-check"></i>成功</span>
+                        {{else}}
+                            <span class="au-tag au-tag-er" title="Profile 不存在或未启用">{{.StatusCode}} 不存在</span>
+                        {{end}}
+                    </td>
+                    <td class="au-col-act">
+                        {{if .IsBlockedNow}}
+                            <i class="ti ti-lock au-locked" title="此 IP 已在封禁列表中"></i>
+                        {{else}}
+                            <button type="button" class="au-act-btn" title="封禁此 IP…"
+                                    data-ip="{{.ClientIP}}" data-slug="{{.Slug}}" data-loc="{{.Location}}"
+                                    @click="openBlock($el.dataset)"><i class="ti ti-ban"></i></button>
+                        {{end}}
+                    </td>
+                </tr>
+                {{end}}
+                </tbody>
+            </table>
+        </div>
+        {{if gt .TotalPages 1}}
+        <div class="au-pager">
+            <span>第 {{.Page}} / {{.TotalPages}} 页 · 每页 50 条</span>
+            <div class="join">
+                {{$q := auditQuery "tab" "logs" "slug" .FilterSlug "ip" .FilterIP "status" .FilterStatus "unknown" (or (and .OnlyUnknown "1") "") "expand" (or (and (not .Fold) "1") "")}}
+                <a class="join-item btn btn-xs {{if le .Page 1}}btn-disabled{{end}}" href="/admin/audit?{{$q}}&page={{sub .Page 1}}"><i class="ti ti-chevron-left"></i>上一页</a>
+                <a class="join-item btn btn-xs {{if ge .Page .TotalPages}}btn-disabled{{end}}" href="/admin/audit?{{$q}}&page={{add .Page 1}}">下一页<i class="ti ti-chevron-right"></i></a>
+            </div>
+        </div>
+        {{end}}
+        {{end}}
+    </section>
+
+    <!-- 封禁对话框（行内按钮和 IP 卡片共用） -->
+    <dialog class="modal" x-ref="blockDialog">
+        <div class="modal-box max-w-md">
+            <h3 class="font-bold text-lg flex items-center gap-2"><i class="ti ti-ban text-error"></i>封禁 IP</h3>
+            <p class="mt-2"><span class="au-mono font-semibold" x-text="block.ip"></span></p>
+            <p class="au-muted text-sm" x-show="block.loc" x-text="block.loc"></p>
+            <form method="post" action="/admin/audit/blocks" class="mt-4" style="display:flex; flex-direction:column; gap:.75rem">
+                <input type="hidden" name="pattern" :value="block.ip">
+                <input type="hidden" name="redirect" value="{{.CurrentURL}}">
+                <input type="hidden" name="slug" :value="block.global ? '' : block.slug">
+                <div class="au-scope">
+                    <label x-show="block.slug">
+                        <input type="radio" name="au-scope" class="radio radio-sm radio-error mt-0.5" :checked="!block.global" @change="block.global = false">
+                        <span>只在 <b class="au-mono" x-text="block.slug"></b> 封禁<small>这个 IP 拉其他 Profile 不受影响</small></span>
+                    </label>
+                    <label>
+                        <input type="radio" name="au-scope" class="radio radio-sm radio-error mt-0.5" :checked="block.global" @change="block.global = true">
+                        <span>全局封禁<small>所有 Profile 都对它返回 404</small></span>
+                    </label>
+                </div>
+                <input type="text" name="note" placeholder="备注（可选），例如：Telegram 预览 / 陌生设备" class="input input-bordered input-sm w-full">
+                <div class="modal-action mt-2">
+                    <button type="button" class="btn btn-ghost btn-sm" @click="$refs.blockDialog.close()">取消</button>
+                    <button type="submit" class="btn btn-error btn-sm gap-1"><i class="ti ti-ban"></i>确认封禁</button>
                 </div>
             </form>
         </div>
+        <form method="dialog" class="modal-backdrop"><button>close</button></form>
+    </dialog>
+
+{{else if eq .Tab "clients"}}
+    <!-- ==================== 客户端 ==================== -->
+    <section class="au-summary">
+        <div class="au-pills">
+            <a class="au-pill {{if not .FilterSlug}}is-active{{end}}" href="/admin/audit?tab=clients">全部</a>
+            {{range .Slugs}}<a class="au-pill {{if eq $.FilterSlug .}}is-active{{end}} {{if not (containsStr $.ProfileSlugs .)}}is-missing{{end}}" href="/admin/audit?{{auditQuery "tab" "clients" "slug" .}}">{{.}}</a>{{end}}
+        </div>
+        <span class="au-spacer"></span>
+        <span class="au-hint">
+            {{len .Fingerprints}} 种客户端组合 · {{.UnknownFPs}} 个未标记来源{{if .NewFPs}} · <span class="au-tag au-tag-wa">{{.NewFPs}} 个 48 小时内新出现</span>{{end}}
+        </span>
     </section>
 
-    {{if .IPRelation}}
-    <!-- IP 跨 Profile 关联卡片 -->
-    <section class="card bg-base-100 shadow border border-primary">
-        <div class="card-body p-5 space-y-4">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex flex-wrap items-center gap-2 min-w-0">
-                    <i class="ti ti-world text-primary text-xl shrink-0"></i>
-                    <span class="font-mono font-bold text-base break-words">{{.IPRelation.IP}}</span>
-                    {{if .IPRelation.KnownName}}
-                        <span class="badge badge-success badge-sm">{{.IPRelation.KnownName}}</span>
-                    {{else}}
-                        <span class="badge badge-warning badge-sm">未知来源</span>
-                    {{end}}
-                    {{if .IPRelation.IsHosting}}
-                        <span class="badge badge-info badge-outline badge-sm">机房/代理</span>
-                    {{end}}
-                    {{if .IPRelation.IsBlockedNow}}
-                        <span class="badge badge-error badge-sm">已在封禁列表</span>
-                    {{end}}
-                </div>
-                {{if not .IPRelation.IsBlockedNow}}
-                <form method="post" action="/admin/audit/blocks" class="m-0">
-                    <input type="hidden" name="pattern" value="{{.IPRelation.IP}}">
-                    <input type="hidden" name="slug" value="">
-                    <input type="hidden" name="note" value="审计页一键全局封禁">
-                    <input type="hidden" name="redirect" value="/admin/audit?tab=logs&ip={{.IPRelation.IP}}">
-                    <button type="submit" class="btn btn-error btn-xs gap-1">
-                        <i class="ti ti-ban"></i> 全局封禁此 IP
-                    </button>
-                </form>
+    {{if not .FPGroups}}
+    <section class="au-card"><div class="au-empty"><i class="ti ti-devices"></i>还没有拉取数据</div></section>
+    {{end}}
+
+    {{range .FPGroups}}
+    <section class="au-card">
+        <div class="au-group-head">
+            <span class="au-group-title">{{.Slug}}</span>
+            {{if .Missing}}<span class="au-tag au-tag-er" title="这个 Profile 不存在：可能是旧订阅地址、打错或扫描">Profile 不存在</span>{{end}}
+            <span class="au-group-meta">{{len .Items}} 种客户端 · 共 {{.Pulls}} 次</span>
+            <a class="au-group-link" href="/admin/audit?{{auditQuery "tab" "logs" "slug" .Slug}}">查看记录<i class="ti ti-arrow-right"></i></a>
+        </div>
+        <div class="au-table-wrap">
+            <table class="au-table">
+                <thead>
+                <tr>
+                    <th>客户端</th>
+                    <th>来源</th>
+                    <th>归属地 / 运营商</th>
+                    <th style="text-align:right">次数</th>
+                    <th style="text-align:right">IP 数</th>
+                    <th>最近活跃</th>
+                    <th>首次出现</th>
+                    <th>最近 IP</th>
+                </tr>
+                </thead>
+                <tbody>
+                {{range .Items}}
+                <tr>
+                    <td>{{template "auClient" .UserAgent}}</td>
+                    <td class="au-nowrap">
+                        {{if .KnownName}}<span class="au-tag au-tag-su"><i class="ti ti-check"></i>{{.KnownName}}</span>
+                        {{else if .IsNew}}<span class="au-tag au-tag-wa" title="48 小时内第一次出现，且没有匹配任何已知来源">新出现</span>
+                        {{else}}<span class="au-muted" style="font-size:.75rem">未标记</span>{{end}}
+                    </td>
+                    <td>{{template "auLoc" dict "Loc" .Location "CC" .Country "Hosting" .IsHosting}}</td>
+                    <td class="au-num" style="text-align:right; font-weight:600">{{.Count}}</td>
+                    <td class="au-num au-muted" style="text-align:right">{{.UniqueIPs}}</td>
+                    <td class="au-nowrap">{{template "auTime" .LastSeenAt}}</td>
+                    <td class="au-nowrap au-muted">{{template "auTime" .FirstSeenAt}}</td>
+                    <td><a class="au-ip" style="max-width:11rem" href="/admin/audit?{{auditQuery "tab" "logs" "ip" .SampleIP}}" title="{{.SampleIP}}">{{.SampleIP}}</a></td>
+                </tr>
                 {{end}}
-            </div>
-            <div class="audit-grid-info-3 text-sm">
-                <div>
-                    <div class="text-xs opacity-60">归属地 / 运营商</div>
-                    <div class="mt-1">{{if .IPRelation.Location}}{{.IPRelation.Location}}{{else}}查询中…{{end}}</div>
-                </div>
-                <div>
-                    <div class="text-xs opacity-60">拉取过的 Profile（共 {{.IPRelation.TotalCount}} 次）</div>
-                    <div class="flex flex-wrap gap-1 mt-1">
-                        {{range .IPRelation.Slugs}}
-                        <a href="/admin/audit?tab=logs&slug={{.Slug}}&ip={{$.IPRelation.IP}}"
-                           class="badge badge-ghost badge-sm font-mono">{{.Slug}} ×{{.Count}}</a>
-                        {{end}}
-                    </div>
-                </div>
-                <div>
-                    <div class="text-xs opacity-60">首次 / 最近活跃</div>
-                    <div class="text-xs mt-1 space-y-2">
-                        <div>首次：{{template "localDatetime" dict "TS" .IPRelation.FirstSeenAt "Fallback" "—"}}</div>
-                        <div>最近：{{template "localDatetime" dict "TS" .IPRelation.LastSeenAt "Fallback" "—"}}</div>
-                    </div>
-                </div>
-            </div>
-            {{if .IPRelation.UserAgents}}
-            <div>
-                <div class="text-xs opacity-60">使用过的 User-Agent</div>
-                <div class="flex flex-wrap gap-1.5 mt-1">
-                    {{range .IPRelation.UserAgents}}
-                    <span class="audit-ua-chip">{{.}}</span>
-                    {{end}}
-                </div>
-            </div>
-            {{end}}
+                </tbody>
+            </table>
         </div>
     </section>
     {{end}}
 
-    <section class="card bg-base-100 shadow">
-        <div class="card-body p-0">
-            {{if not .Logs}}
-            <div class="audit-empty">
-                <i class="ti ti-history text-3xl"></i>
-                <div class="mt-2">暂无匹配的拉取记录</div>
-            </div>
-            {{else}}
-            <div class="audit-table-wrap">
-                <table class="table table-sm audit-table">
-                    <thead>
-                        <tr>
-                            <th>时间</th>
-                            <th>Profile</th>
-                            <th>来源识别</th>
-                            <th>客户端 IP</th>
-                            <th>归属地 / 运营商</th>
-                            <th>User-Agent</th>
-                            <th>状态</th>
-                            <th class="audit-actions">操作</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {{range .Logs}}
-                        <tr class="{{if .Blocked}}audit-row-blocked{{end}}">
-                            <td class="audit-nowrap text-xs tabular-nums">
-                                {{template "localDatetime" dict "TS" .CreatedAt "Fallback" "—"}}
-                            </td>
-                            <td class="audit-nowrap">
-                                <a href="/admin/audit?tab=logs&slug={{.Slug}}"
-                                   class="badge badge-ghost badge-sm font-mono">{{.Slug}}</a>
-                            </td>
-                            <td class="audit-nowrap">
-                                {{if .Blocked}}
-                                    <span class="badge badge-error badge-sm" title="{{.BlockReason}}">已拦截</span>
-                                {{else if .KnownName}}
-                                    <span class="badge badge-success badge-sm">{{.KnownName}}</span>
-                                {{else}}
-                                    <span class="badge badge-warning badge-outline badge-sm">未知来源</span>
-                                {{end}}
-                            </td>
-                            <td>
-                                <div class="audit-ip-cell" title="{{.ClientIP}}">
-                                    <a href="/admin/audit?tab=logs&ip={{.ClientIP}}"
-                                       class="link link-hover text-primary">{{.ClientIP}}</a>
-                                </div>
-                            </td>
-                            <td>
-                                <div class="audit-loc-cell">
-                                    {{if .Location}}{{.Location}}{{else}}<span class="opacity-50">解析中…</span>{{end}}
-                                    {{if .IsHosting}}
-                                        <span class="badge badge-info badge-outline badge-xs ml-1">机房</span>
-                                    {{end}}
-                                </div>
-                            </td>
-                            <td>
-                                <div class="audit-ua-cell" title="{{.UserAgent}}">
-                                    {{if .UserAgent}}{{.UserAgent}}{{else}}<span class="opacity-50">—</span>{{end}}
-                                </div>
-                            </td>
-                            <td class="audit-nowrap">
-                                {{if eq .StatusCode 200}}
-                                    <span class="badge badge-success badge-outline badge-xs">200</span>
-                                {{else}}
-                                    <span class="badge badge-error badge-outline badge-xs">{{.StatusCode}}</span>
-                                {{end}}
-                            </td>
-                            <td class="audit-actions">
-                                {{if .IsBlockedNow}}
-                                    <span class="badge badge-error badge-ghost badge-xs">已封禁</span>
-                                {{else}}
-                                    <div class="audit-actions-inner">
-                                        <form id="blk-one-{{.ID}}" method="post" action="/admin/audit/blocks" class="hidden">
-                                            <input type="hidden" name="pattern" value="{{.ClientIP}}">
-                                            <input type="hidden" name="slug" value="{{.Slug}}">
-                                            <input type="hidden" name="note" value="封禁 {{.Slug}}">
-                                            <input type="hidden" name="redirect" value="/admin/audit?tab=logs&slug={{$.FilterSlug}}&ip={{$.FilterIP}}">
-                                        </form>
-                                        <button type="button" form="blk-one-{{.ID}}"
-                                                class="btn btn-ghost btn-xs text-warning confirm-action"
-                                                title="仅在 {{.Slug}} 封禁此 IP"
-                                                data-kind="danger" data-confirm-text="确认封禁"
-                                                data-message="确定仅在 Profile「{{.Slug}}」中封禁 {{.ClientIP}} 吗？">
-                                            封此
-                                        </button>
-                                        <form id="blk-all-{{.ID}}" method="post" action="/admin/audit/blocks" class="hidden">
-                                            <input type="hidden" name="pattern" value="{{.ClientIP}}">
-                                            <input type="hidden" name="slug" value="">
-                                            <input type="hidden" name="note" value="全局封禁">
-                                            <input type="hidden" name="redirect" value="/admin/audit?tab=logs&slug={{$.FilterSlug}}&ip={{$.FilterIP}}">
-                                        </form>
-                                        <button type="button" form="blk-all-{{.ID}}"
-                                                class="btn btn-ghost btn-xs text-error confirm-action"
-                                                title="全局封禁此 IP（所有 Profile 均返回 404）"
-                                                data-kind="danger" data-confirm-text="全局封禁"
-                                                data-message="确定全局封禁 {{.ClientIP}} 吗？所有 Profile 都将对其返回 404。">
-                                            全封
-                                        </button>
-                                    </div>
-                                {{end}}
-                            </td>
-                        </tr>
-                        {{end}}
-                    </tbody>
-                </table>
-            </div>
+{{else}}
+    <!-- ==================== 来源与封禁 ==================== -->
+    <div class="au-rules">
 
-            {{if gt .TotalPages 1}}
-            <div class="audit-pagination">
-                <span>第 {{.Page}} / {{.TotalPages}} 页</span>
-                <div class="join">
-                    {{if gt .Page 1}}
-                    <a class="join-item btn btn-xs"
-                       href="/admin/audit?tab=logs&slug={{.FilterSlug}}&ip={{.FilterIP}}&status={{.FilterStatus}}{{if .OnlyUnknown}}&unknown=1{{end}}&page={{sub .Page 1}}">上一页</a>
-                    {{end}}
-                    {{if lt .Page .TotalPages}}
-                    <a class="join-item btn btn-xs"
-                       href="/admin/audit?tab=logs&slug={{.FilterSlug}}&ip={{.FilterIP}}&status={{.FilterStatus}}{{if .OnlyUnknown}}&unknown=1{{end}}&page={{add .Page 1}}">下一页</a>
-                    {{end}}
-                </div>
-            </div>
-            {{end}}
-            {{end}}
-        </div>
-    </section>
-
-    {{else if eq .Tab "clients"}}
-    <!-- ==================== TAB 2: 客户端画像 ==================== -->
-    <section class="card bg-base-100 shadow">
-        <div class="card-body p-4">
-            <div class="flex flex-wrap items-center justify-between gap-3">
-                <form method="get" action="/admin/audit" class="flex flex-wrap items-center gap-2 m-0">
-                    <input type="hidden" name="tab" value="clients">
-                    <select name="slug" class="select select-bordered select-sm">
-                        <option value="">全部 Profile</option>
-                        {{range .Slugs}}
-                        <option value="{{.}}" {{if eq $.FilterSlug .}}selected{{end}}>{{.}}</option>
-                        {{end}}
-                    </select>
-                    <button type="submit" class="btn btn-primary btn-sm">筛选</button>
-                    {{if .FilterSlug}}
-                    <a href="/admin/audit?tab=clients" class="btn btn-ghost btn-sm">全部</a>
-                    {{end}}
-                </form>
-                <div class="text-xs opacity-60">
-                    按「Profile + 归属地/运营商 + User-Agent」聚合，48 小时内首次出现的未知组合会标记 <span class="badge badge-error badge-xs">NEW</span>
-                </div>
-            </div>
-        </div>
-    </section>
-
-    <section class="card bg-base-100 shadow">
-        <div class="card-body p-0">
-            {{if not .Fingerprints}}
-            <div class="audit-empty">暂无客户端画像数据</div>
-            {{else}}
-            <div class="audit-table-wrap">
-                <table class="table table-sm audit-table">
-                    <thead>
-                        <tr>
-                            <th>Profile</th>
-                            <th>来源标签</th>
-                            <th>归属地 / 运营商</th>
-                            <th>User-Agent</th>
-                            <th>次数 / IP数</th>
-                            <th>首次出现</th>
-                            <th>最近活跃</th>
-                            <th>示例 IP</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {{range .Fingerprints}}
-                        <tr>
-                            <td class="audit-nowrap">
-                                <a href="/admin/audit?tab=logs&slug={{.Slug}}"
-                                   class="badge badge-ghost badge-sm font-mono">{{.Slug}}</a>
-                            </td>
-                            <td class="audit-nowrap">
-                                {{if .KnownName}}
-                                    <span class="badge badge-success badge-sm">{{.KnownName}}</span>
-                                {{else}}
-                                    <span class="badge badge-warning badge-outline badge-sm">未知</span>
-                                    {{if .IsNew}}
-                                        <span class="badge badge-error badge-xs ml-1">NEW</span>
-                                    {{end}}
-                                {{end}}
-                            </td>
-                            <td>
-                                <div class="audit-loc-cell">
-                                    {{.Location}}
-                                    {{if .IsHosting}}<span class="badge badge-info badge-outline badge-xs ml-1">机房</span>{{end}}
-                                </div>
-                            </td>
-                            <td>
-                                <div class="audit-ua-cell" title="{{.UserAgent}}">{{.UserAgent}}</div>
-                            </td>
-                            <td class="text-xs audit-nowrap tabular-nums">{{.Count}} 次 / {{.UniqueIPs}} IP</td>
-                            <td class="text-xs audit-nowrap tabular-nums">
-                                {{template "localDatetime" dict "TS" .FirstSeenAt "Fallback" "—"}}
-                            </td>
-                            <td class="text-xs audit-nowrap tabular-nums">
-                                {{template "localDatetime" dict "TS" .LastSeenAt "Fallback" "—"}}
-                            </td>
-                            <td>
-                                <div class="audit-ip-cell" title="{{.SampleIP}}">
-                                    <a href="/admin/audit?tab=logs&ip={{.SampleIP}}" class="link link-hover text-primary">{{.SampleIP}}</a>
-                                </div>
-                            </td>
-                        </tr>
-                        {{end}}
-                    </tbody>
-                </table>
-            </div>
-            {{end}}
-        </div>
-    </section>
-
-    {{else}}
-    <!-- ==================== TAB 3: 已知来源与封禁 ==================== -->
-    <div class="audit-grid-2">
-
-        <!-- 已知来源（DDNS / 固定IP / 地区+UA） -->
-        <section class="card bg-base-100 shadow">
-            <div class="card-body p-5 space-y-4">
+        <section class="au-card">
+            <div class="au-rules-head">
                 <div>
-                    <h2 class="card-title text-base gap-2">
-                        <i class="ti ti-tag text-success"></i> 已知来源打标
-                    </h2>
-                    <p class="text-xs opacity-60 mt-1">
-                        配置 DDNS 域名（每 5 分钟自动解析）、固定 IP/网段、或「地区 + UA」规则，命中后审计页自动显示绿色备注。
-                    </p>
+                    <div class="au-rules-title"><i class="ti ti-tag text-success"></i>已知来源<span class="au-tag au-tag-ghost">{{len .KnownSources}}</span></div>
+                    <p class="au-hint mt-1">命中的拉取会在记录里显示绿色名字。DDNS 每 5 分钟自动解析一次。</p>
                 </div>
+            </div>
 
-                <form method="post" action="/admin/audit/sources" class="audit-form-box"
-                      x-data="{ matchType: 'DDNS' }">
-                    <div class="audit-grid-form-2">
-                        <div class="audit-field">
-                            <label class="audit-field-label">显示名称 *</label>
-                            <input type="text" name="name" required placeholder="例如：国内家宽 / 我的 iPhone"
-                                   class="input input-bordered input-sm w-full">
-                        </div>
-                        <div class="audit-field">
-                            <label class="audit-field-label">匹配类型 *</label>
-                            <select name="matchType" x-model="matchType" class="select select-bordered select-sm w-full">
-                                <option value="DDNS">DDNS 域名（动态 IP）</option>
-                                <option value="IP">固定 IP 或网段（CIDR）</option>
-                                <option value="REGION_UA">地区 / 运营商 / UA 组合</option>
-                            </select>
-                        </div>
+            <form method="post" action="/admin/audit/sources" class="au-form" x-data="{ matchType: 'DDNS' }">
+                <div class="au-form-row c2">
+                    <label class="au-field"><span>名称</span>
+                        <input type="text" name="name" required placeholder="例如：国内家宽 / 我的 iPhone" class="input input-bordered input-sm w-full"></label>
+                    <label class="au-field"><span>匹配方式</span>
+                        <select name="matchType" x-model="matchType" class="select select-bordered select-sm w-full">
+                            <option value="DDNS">DDNS 域名（动态 IP）</option>
+                            <option value="IP">固定 IP 或网段</option>
+                            <option value="REGION_UA">地区 / 运营商 + UA</option>
+                        </select></label>
+                </div>
+                <template x-if="matchType === 'DDNS'">
+                    <label class="au-field"><span>域名（要灰云直连解析，套了 CF 橙云的不行）</span>
+                        <input type="text" name="matchValue" required placeholder="home.example.com" class="input input-bordered input-sm au-mono w-full"></label>
+                </template>
+                <template x-if="matchType === 'IP'">
+                    <label class="au-field"><span>IP 或 CIDR</span>
+                        <input type="text" name="matchValue" required placeholder="211.10.54.216 或 141.11.146.0/24" class="input input-bordered input-sm au-mono w-full"></label>
+                </template>
+                <template x-if="matchType === 'REGION_UA'">
+                    <div class="au-form-row c3">
+                        <label class="au-field"><span>国家码</span><input type="text" name="countryFilter" placeholder="CN" class="input input-bordered input-sm au-mono w-full"></label>
+                        <label class="au-field"><span>省市 / 运营商包含</span><input type="text" name="regionFilter" placeholder="山东 / 联通" class="input input-bordered input-sm w-full"></label>
+                        <label class="au-field"><span>UA 包含</span><input type="text" name="matchValue" placeholder="Stash/5.1" class="input input-bordered input-sm au-mono w-full"></label>
                     </div>
+                </template>
+                <div class="au-form-foot">
+                    <input type="text" name="note" placeholder="备注（可选）" class="input input-bordered input-sm">
+                    <button type="submit" class="btn btn-primary btn-sm gap-1"><i class="ti ti-plus"></i>添加</button>
+                </div>
+            </form>
 
-                    <template x-if="matchType === 'DDNS'">
-                        <div class="audit-field">
-                            <label class="audit-field-label">DDNS 域名（需灰云直连解析，勿套 CF 橙云）*</label>
-                            <input type="text" name="matchValue" required placeholder="例如：home.example.com"
-                                   class="input input-bordered input-sm font-mono w-full">
-                        </div>
-                    </template>
-
-                    <template x-if="matchType === 'IP'">
-                        <div class="audit-field">
-                            <label class="audit-field-label">IP 地址或 CIDR 网段 *</label>
-                            <input type="text" name="matchValue" required placeholder="例如：211.10.54.216 或 141.11.146.0/24"
-                                   class="input input-bordered input-sm font-mono w-full">
-                        </div>
-                    </template>
-
-                    <template x-if="matchType === 'REGION_UA'">
-                        <div class="audit-grid-form-3">
-                            <div class="audit-field">
-                                <label class="audit-field-label">国家码（可选）</label>
-                                <input type="text" name="countryFilter" placeholder="CN / JP"
-                                       class="input input-bordered input-sm font-mono w-full">
-                            </div>
-                            <div class="audit-field">
-                                <label class="audit-field-label">省市/运营商包含</label>
-                                <input type="text" name="regionFilter" placeholder="泰安 / 联通"
-                                       class="input input-bordered input-sm w-full">
-                            </div>
-                            <div class="audit-field">
-                                <label class="audit-field-label">UA 包含</label>
-                                <input type="text" name="matchValue" placeholder="Stash/5.1"
-                                       class="input input-bordered input-sm font-mono w-full">
-                            </div>
-                        </div>
-                    </template>
-
-                    <div class="flex items-center gap-2">
-                        <input type="text" name="note" placeholder="备注（可选）"
-                               class="input input-bordered input-sm flex-1 min-w-0">
-                        <button type="submit" class="btn btn-primary btn-sm gap-1 shrink-0">
-                            <i class="ti ti-plus"></i> 添加
-                        </button>
+            {{if not .KnownSources}}
+            <div class="au-empty" style="padding:2rem 1rem"><i class="ti ti-tag-off"></i>还没有已知来源</div>
+            {{end}}
+            {{range .KnownSources}}
+            <div class="au-rule {{if not .Enabled}}is-off{{end}}">
+                <div class="au-rule-body">
+                    <div class="au-rule-line">
+                        <span class="au-rule-name">{{.Name}}</span>
+                        <span class="au-tag au-tag-ghost">{{knownSourceTypeLabel .MatchType}}</span>
                     </div>
-                </form>
-
-                {{if not .KnownSources}}
-                <div class="audit-empty">还没有配置已知来源</div>
-                {{else}}
-                <div class="space-y-2">
-                    {{range .KnownSources}}
-                    <div class="audit-rule-item {{if not .Enabled}}is-disabled{{end}}">
-                        <div class="min-w-0 flex-1 space-y-2">
-                            <div class="flex flex-wrap items-center gap-2">
-                                <span class="font-semibold text-sm">{{.Name}}</span>
-                                <span class="badge badge-ghost badge-xs font-mono">{{.MatchType}}</span>
-                                {{if not .Enabled}}<span class="badge badge-xs">已停用</span>{{end}}
-                            </div>
-                            <div class="text-xs font-mono opacity-60 break-words">
-                                {{if eq .MatchType "REGION_UA"}}
-                                    {{if .CountryFilter}}国家={{.CountryFilter}} {{end}}
-                                    {{if .RegionFilter}}地区~{{.RegionFilter}} {{end}}
-                                    {{if .MatchValue}}UA~{{.MatchValue}}{{end}}
-                                {{else}}
-                                    {{.MatchValue}}
-                                {{end}}
-                            </div>
-                            {{if eq .MatchType "DDNS"}}
-                            <div class="text-xs opacity-60">
-                                当前解析：{{if .ResolvedIPs}}<span class="font-mono text-success">{{.ResolvedIPs}}</span>{{else}}<span class="text-warning">未解析</span>{{end}}
-                                {{if not (isZeroTime .LastResolvedAt)}}
-                                    （{{template "localDatetime" dict "TS" .LastResolvedAt "Fallback" "—"}}）
-                                {{end}}
-                            </div>
-                            {{end}}
-                            {{if .Note}}<div class="text-xs opacity-50">{{.Note}}</div>{{end}}
-                        </div>
-                        <div class="flex items-center gap-1 shrink-0">
-                            {{if eq .MatchType "DDNS"}}
-                            <form method="post" action="/admin/audit/sources/{{.ID}}/resolve" class="m-0">
-                                <button type="submit" class="btn btn-ghost btn-xs" title="立即解析 DNS">
-                                    <i class="ti ti-refresh"></i>
-                                </button>
-                            </form>
-                            {{end}}
-                            <form method="post" action="/admin/audit/sources/{{.ID}}/toggle" class="m-0">
-                                <button type="submit" class="btn btn-ghost btn-xs" title="{{if .Enabled}}停用{{else}}启用{{end}}">
-                                    <i class="ti {{if .Enabled}}ti-player-pause{{else}}ti-player-play{{end}}"></i>
-                                </button>
-                            </form>
-                            <form id="del-src-{{.ID}}" method="post" action="/admin/audit/sources/{{.ID}}/delete" class="m-0"></form>
-                            <button type="button" form="del-src-{{.ID}}"
-                                    class="btn btn-ghost btn-xs text-error confirm-action"
-                                    data-kind="danger" data-message="确定删除已知来源「{{.Name}}」吗？">
-                                <i class="ti ti-trash"></i>
-                            </button>
-                        </div>
+                    <div class="au-rule-detail au-mono">
+                        {{if eq .MatchType "REGION_UA"}}{{if .CountryFilter}}国家 {{.CountryFilter}}　{{end}}{{if .RegionFilter}}地区含「{{.RegionFilter}}」　{{end}}{{if .MatchValue}}UA 含「{{.MatchValue}}」{{end}}{{else}}{{.MatchValue}}{{end}}
+                    </div>
+                    {{if eq .MatchType "DDNS"}}
+                    <div class="au-rule-detail">
+                        {{if .ResolvedIPs}}<i class="ti ti-arrow-right"></i> <span class="au-mono" style="color: oklch(var(--su))">{{.ResolvedIPs}}</span>{{else}}<span style="color: oklch(var(--wa))">还没解析到</span>{{end}}
+                        {{if not (isZeroTime .LastResolvedAt)}}<span class="au-muted">· {{template "auTime" .LastResolvedAt}}</span>{{end}}
                     </div>
                     {{end}}
+                    {{if .Note}}<div class="au-rule-detail">{{.Note}}</div>{{end}}
                 </div>
-                {{end}}
+                <div class="au-rule-tools">
+                    {{if eq .MatchType "DDNS"}}
+                    <form method="post" action="/admin/audit/sources/{{.ID}}/resolve" class="m-0">
+                        <button type="submit" class="au-icon-btn" title="立即解析"><i class="ti ti-refresh"></i></button>
+                    </form>
+                    {{end}}
+                    <form method="post" action="/admin/audit/sources/{{.ID}}/toggle" class="m-0">
+                        <input type="checkbox" class="toggle toggle-success toggle-sm" {{if .Enabled}}checked{{end}}
+                               title="{{if .Enabled}}点击停用{{else}}点击启用{{end}}" onchange="this.form.submit()">
+                    </form>
+                    <form id="del-src-{{.ID}}" method="post" action="/admin/audit/sources/{{.ID}}/delete" class="hidden"></form>
+                    <button type="button" form="del-src-{{.ID}}" class="au-icon-btn is-danger confirm-action" title="删除"
+                            data-kind="danger" data-message="确定删除已知来源「{{.Name}}」吗？"><i class="ti ti-trash"></i></button>
+                </div>
             </div>
+            {{end}}
         </section>
 
-        <!-- IP / 网段封禁列表 -->
-        <section class="card bg-base-100 shadow">
-            <div class="card-body p-5 space-y-4">
+        <section class="au-card">
+            <div class="au-rules-head">
                 <div>
-                    <h2 class="card-title text-base gap-2">
-                        <i class="ti ti-ban text-error"></i> IP / 网段封禁列表
-                    </h2>
-                    <p class="text-xs opacity-60 mt-1">
-                        命中封禁规则的客户端拉取订阅时直接返回 404，不影响其他正常 IP。
-                    </p>
+                    <div class="au-rules-title"><i class="ti ti-ban text-error"></i>封禁列表<span class="au-tag au-tag-ghost">{{len .IPBlocks}}</span></div>
+                    <p class="au-hint mt-1">命中的客户端拉订阅时直接返回 404，和不存在的 Profile 看起来一样。</p>
                 </div>
-
-                <form method="post" action="/admin/audit/blocks" class="audit-form-box">
-                    <input type="hidden" name="redirect" value="/admin/audit?tab=rules">
-                    <div class="audit-grid-form-2">
-                        <div class="audit-field">
-                            <label class="audit-field-label">IP 或 CIDR 网段 *</label>
-                            <input type="text" name="pattern" required placeholder="例如：1.2.3.4 或 1.2.3.0/24"
-                                   class="input input-bordered input-sm font-mono w-full">
-                        </div>
-                        <div class="audit-field">
-                            <label class="audit-field-label">作用范围</label>
-                            <select name="slug" class="select select-bordered select-sm w-full">
-                                <option value="">全局（所有 Profile）</option>
-                                {{range .ProfileSlugs}}
-                                <option value="{{.}}">仅限 Profile: {{.}}</option>
-                                {{end}}
-                            </select>
-                        </div>
-                    </div>
-                    <div class="flex items-center gap-2">
-                        <input type="text" name="note" placeholder="封禁原因 / 备注（可选）"
-                               class="input input-bordered input-sm flex-1 min-w-0">
-                        <button type="submit" class="btn btn-error btn-sm gap-1 shrink-0">
-                            <i class="ti ti-ban"></i> 添加封禁
-                        </button>
-                    </div>
-                </form>
-
-                {{if not .IPBlocks}}
-                <div class="audit-empty">当前没有封禁任何 IP</div>
-                {{else}}
-                <div class="space-y-2">
-                    {{range .IPBlocks}}
-                    <div class="audit-rule-item {{if not .Enabled}}is-disabled{{end}}">
-                        <div class="min-w-0 flex-1 space-y-2">
-                            <div class="flex flex-wrap items-center gap-2">
-                                <span class="font-mono font-semibold text-sm">{{.Pattern}}</span>
-                                {{if .Slug}}
-                                    <span class="badge badge-warning badge-outline badge-xs font-mono">仅 {{.Slug}}</span>
-                                {{else}}
-                                    <span class="badge badge-error badge-outline badge-xs">全局</span>
-                                {{end}}
-                                {{if not .Enabled}}<span class="badge badge-xs">已暂停</span>{{end}}
-                            </div>
-                            {{if .Note}}<div class="text-xs opacity-60">{{.Note}}</div>{{end}}
-                            <div class="text-xs opacity-50">
-                                添加于 {{template "localDatetime" dict "TS" .CreatedAt "Fallback" "—"}}
-                            </div>
-                        </div>
-                        <div class="flex items-center gap-1 shrink-0">
-                            <form method="post" action="/admin/audit/blocks/{{.ID}}/toggle" class="m-0">
-                                <button type="submit" class="btn btn-ghost btn-xs" title="{{if .Enabled}}暂停封禁{{else}}恢复封禁{{end}}">
-                                    <i class="ti {{if .Enabled}}ti-player-pause{{else}}ti-player-play{{end}}"></i>
-                                </button>
-                            </form>
-                            <form id="del-blk-{{.ID}}" method="post" action="/admin/audit/blocks/{{.ID}}/delete" class="m-0"></form>
-                            <button type="button" form="del-blk-{{.ID}}"
-                                    class="btn btn-ghost btn-xs text-error confirm-action"
-                                    data-kind="danger" data-message="确定移除封禁规则 {{.Pattern}} 吗？">
-                                <i class="ti ti-trash"></i>
-                            </button>
-                        </div>
-                    </div>
-                    {{end}}
-                </div>
-                {{end}}
             </div>
+
+            <form method="post" action="/admin/audit/blocks" class="au-form">
+                <input type="hidden" name="redirect" value="/admin/audit?tab=rules">
+                <div class="au-form-row c2">
+                    <label class="au-field"><span>IP 或 CIDR</span>
+                        <input type="text" name="pattern" required placeholder="1.2.3.4 或 1.2.3.0/24" class="input input-bordered input-sm au-mono w-full"></label>
+                    <label class="au-field"><span>范围</span>
+                        <select name="slug" class="select select-bordered select-sm w-full">
+                            <option value="">全局（所有 Profile）</option>
+                            {{range .ProfileSlugs}}<option value="{{.}}">只限 {{.}}</option>{{end}}
+                        </select></label>
+                </div>
+                <div class="au-form-foot">
+                    <input type="text" name="note" placeholder="原因（可选）" class="input input-bordered input-sm">
+                    <button type="submit" class="btn btn-error btn-sm gap-1"><i class="ti ti-ban"></i>封禁</button>
+                </div>
+            </form>
+
+            {{if not .IPBlocks}}
+            <div class="au-empty" style="padding:2rem 1rem"><i class="ti ti-shield-check"></i>没有封禁任何 IP</div>
+            {{end}}
+            {{range .IPBlocks}}
+            <div class="au-rule {{if not .Enabled}}is-off{{end}}">
+                <div class="au-rule-body">
+                    <div class="au-rule-line">
+                        <span class="au-rule-name au-mono">{{.Pattern}}</span>
+                        {{if .Slug}}<span class="au-tag au-tag-wa">只限 {{.Slug}}</span>{{else}}<span class="au-tag au-tag-er">全局</span>{{end}}
+                    </div>
+                    <div class="au-rule-detail">{{if .Note}}{{.Note}} · {{end}}<span class="au-muted">添加于 {{template "auTime" .CreatedAt}}</span></div>
+                </div>
+                <div class="au-rule-tools">
+                    <a class="au-icon-btn" href="/admin/audit?{{auditQuery "tab" "logs" "ip" .Pattern}}" title="查看这个 IP 的记录"><i class="ti ti-list-search"></i></a>
+                    <form method="post" action="/admin/audit/blocks/{{.ID}}/toggle" class="m-0">
+                        <input type="checkbox" class="toggle toggle-error toggle-sm" {{if .Enabled}}checked{{end}}
+                               title="{{if .Enabled}}点击暂停封禁{{else}}点击恢复封禁{{end}}" onchange="this.form.submit()">
+                    </form>
+                    <form id="del-blk-{{.ID}}" method="post" action="/admin/audit/blocks/{{.ID}}/delete" class="hidden"></form>
+                    <button type="button" form="del-blk-{{.ID}}" class="au-icon-btn is-danger confirm-action" title="删除"
+                            data-kind="danger" data-message="确定移除封禁规则 {{.Pattern}} 吗？"><i class="ti ti-trash"></i></button>
+                </div>
+            </div>
+            {{end}}
         </section>
 
     </div>
-    {{end}}
+{{end}}
 
+</div>
 </main>
+
+<script>
+    // Audit page helpers. Data comes in only through data-* attributes and is
+    // used as plain values (x-text / :value), never evaluated as code.
+    function auditPage() {
+        return {
+            block: { ip: '', slug: '', loc: '', global: true },
+            openBlock(ds) {
+                this.block = { ip: ds.ip || '', slug: ds.slug || '', loc: ds.loc || '', global: !ds.slug };
+                this.$refs.blockDialog.showModal();
+            }
+        };
+    }
+
+    (function () {
+        function pad(n) { return String(n).padStart(2, '0'); }
+        function sameDay(a, b) { return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate(); }
+        function fmt(d, now) {
+            var diff = (now - d) / 1000;
+            var hm = pad(d.getHours()) + ':' + pad(d.getMinutes());
+            if (diff >= 0 && diff < 60) return '刚刚';
+            if (diff >= 0 && diff < 3600) return Math.floor(diff / 60) + ' 分钟前';
+            if (sameDay(d, now)) return '今天 ' + hm;
+            var y = new Date(now); y.setDate(now.getDate() - 1);
+            if (sameDay(d, y)) return '昨天 ' + hm;
+            var md = pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+            if (d.getFullYear() === now.getFullYear()) return md + ' ' + hm;
+            return d.getFullYear() + '-' + md + ' ' + hm;
+        }
+        function full(d) {
+            return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' +
+                pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+        }
+        function render() {
+            var now = new Date();
+            document.querySelectorAll('time.au-ts').forEach(function (el) {
+                var d = new Date(el.dataset.ts);
+                if (isNaN(d)) return;
+                el.textContent = fmt(d, now);
+                el.title = full(d);
+                el.setAttribute('datetime', el.dataset.ts);
+            });
+            // Hide "自 …" on folded rows when it reads the same as the row's own time.
+            document.querySelectorAll('.au-repeat').forEach(function (r) {
+                var cell = r.closest('td'), main = cell && cell.querySelector('.au-time-main time');
+                var from = r.querySelector('.au-repeat-from');
+                if (main && from) from.style.display = (from.textContent.trim() === '自 ' + main.textContent.trim()) ? 'none' : '';
+            });
+        }
+        document.addEventListener('DOMContentLoaded', render);
+        setInterval(render, 60000);
+    })();
+</script>
 
 {{template "flash" .}}
 </body>

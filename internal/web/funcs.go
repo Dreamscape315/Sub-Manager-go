@@ -18,6 +18,10 @@ var funcMap = template.FuncMap{
 	"mapGetInt":             mapGetInt,
 	"seq1":                  seq1,
 	"standardTargetFormats": func() []string { return standardTargetFormats },
+	"parseUA":               parseUA,
+	"splitLocation":         splitLocation,
+	"auditQuery":            auditQuery,
+	"knownSourceTypeLabel":  knownSourceTypeLabel,
 }
 
 // standardTargetFormats populates the Profile target-format <select>; anything

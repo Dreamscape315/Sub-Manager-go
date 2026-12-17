@@ -16,21 +16,30 @@ const auditPageSize = 50
 
 type auditPageData struct {
 	PageData
-	Tab           string // "logs", "clients", "rules"
-	FilterSlug    string
-	FilterIP      string
-	FilterStatus  string // "", "200", "404", "blocked"
-	OnlyUnknown   bool
-	Page          int
-	TotalPages    int
-	TotalCount    int
-	Slugs         []string
-	ProfileSlugs  []string
-	Logs          []service.EnrichedAccessLog
-	IPRelation    *service.IPProfileRelation
-	Fingerprints  []service.ClientFingerprint
-	KnownSources  []domain.KnownSource
-	IPBlocks      []domain.IPBlock
+	Tab          string // "logs", "clients", "rules"
+	FilterSlug   string
+	FilterIP     string
+	FilterStatus string // "", "200", "404", "blocked"
+	OnlyUnknown  bool
+	Page         int
+	TotalPages   int
+	TotalCount   int
+	Slugs        []string
+	ProfileSlugs []string
+	Logs         []service.EnrichedAccessLog
+	IPRelation   *service.IPProfileRelation
+	Fingerprints []service.ClientFingerprint
+	KnownSources []domain.KnownSource
+	IPBlocks     []domain.IPBlock
+
+	// Presentation extras (see audit_view.go).
+	Fold       bool // fold consecutive identical pulls into one row
+	Rows       []auditLogRow
+	Stats      auditStats
+	FPGroups   []fingerprintGroup
+	CurrentURL string // for redirect-back after a block action
+	UnknownFPs int    // fingerprints with no known-source label
+	NewFPs     int    // ... of which first seen within 48h
 }
 
 // AuditView handles GET /admin/audit.
@@ -45,6 +54,7 @@ func (d *Deps) AuditView(w http.ResponseWriter, r *http.Request) {
 	filterIP := strings.TrimSpace(q.Get("ip"))
 	filterStatus := strings.TrimSpace(q.Get("status"))
 	onlyUnknown := q.Get("unknown") == "1"
+	fold := q.Get("expand") != "1"
 
 	page := 1
 	if p, err := strconv.Atoi(q.Get("page")); err == nil && p > 0 {
@@ -83,6 +93,8 @@ func (d *Deps) AuditView(w http.ResponseWriter, r *http.Request) {
 		ProfileSlugs: profileSlugs,
 		KnownSources: sources,
 		IPBlocks:     blocks,
+		Fold:         fold,
+		CurrentURL:   r.URL.RequestURI(),
 	}
 
 	switch tab {
@@ -139,6 +151,19 @@ func (d *Deps) AuditView(w http.ResponseWriter, r *http.Request) {
 			data.Logs = d.Audit.EnrichLogs(rawLogs, geoMap, sources, blocks)
 		}
 
+		data.Rows = foldLogRows(data.Logs, fold)
+
+		if allLogs, err := d.AuditRepo.ListAllAccessLogs(); err == nil {
+			cutoff := time.Now().Add(-24 * time.Hour)
+			var recent []domain.AccessLog
+			for _, l := range allLogs {
+				if l.CreatedAt.After(cutoff) {
+					recent = append(recent, l)
+				}
+			}
+			data.Stats = buildAuditStats(d.Audit.EnrichLogs(recent, geoMap, sources, blocks))
+		}
+
 		if data.TotalCount > 0 {
 			data.TotalPages = (data.TotalCount + auditPageSize - 1) / auditPageSize
 		} else {
@@ -167,6 +192,19 @@ func (d *Deps) AuditView(w http.ResponseWriter, r *http.Request) {
 			allLogs = filtered
 		}
 		data.Fingerprints = service.BuildClientFingerprints(allLogs, geoMap, sources, time.Now().UTC())
+		existing := make(map[string]bool, len(profileSlugs))
+		for _, s := range profileSlugs {
+			existing[s] = true
+		}
+		data.FPGroups = groupFingerprints(data.Fingerprints, existing)
+		for _, fp := range data.Fingerprints {
+			if fp.KnownName == "" {
+				data.UnknownFPs++
+				if fp.IsNew {
+					data.NewFPs++
+				}
+			}
+		}
 	}
 
 	render(w, "page:audit", data)
