@@ -218,7 +218,8 @@ func splitZXIncCountry(raw string) (country, region, city string) {
 }
 
 func cleanZXIncISP(raw string) string {
-	s := strings.TrimSpace(raw)
+	fields := strings.Fields(raw)
+	s := strings.Join(fields, " ")
 	if strings.EqualFold(s, "CZ88.NET") {
 		return ""
 	}
