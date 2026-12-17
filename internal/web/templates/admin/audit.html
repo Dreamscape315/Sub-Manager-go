@@ -1,0 +1,573 @@
+{{define "page:audit"}}
+<!DOCTYPE html>
+<html lang="zh-CN">
+{{template "head" .}}
+<body class="min-h-screen bg-base-200 text-base-content">
+{{template "flash-meta" .}}
+{{template "nav" .}}
+
+<main class="container mx-auto max-w-7xl px-4 py-6 space-y-6">
+
+    <!-- 顶栏 + Tab 切换 -->
+    <div class="flex flex-wrap items-center justify-between gap-4">
+        <div>
+            <h1 class="text-2xl font-bold tracking-tight">拉取审计</h1>
+            <p class="text-sm text-base-content/60 mt-1">查看订阅拉取记录、客户端画像，管理已知来源（含 DDNS）与 IP 封禁</p>
+        </div>
+        <div role="tablist" class="tabs tabs-boxed bg-base-100 shadow-sm">
+            <a role="tab" href="/admin/audit?tab=logs"
+               class="tab gap-1 {{if eq .Tab "logs"}}tab-active{{end}}">
+                <i class="ti ti-list-details"></i> 拉取记录
+            </a>
+            <a role="tab" href="/admin/audit?tab=clients"
+               class="tab gap-1 {{if eq .Tab "clients"}}tab-active{{end}}">
+                <i class="ti ti-devices"></i> 客户端画像
+            </a>
+            <a role="tab" href="/admin/audit?tab=rules"
+               class="tab gap-1 {{if eq .Tab "rules"}}tab-active{{end}}">
+                <i class="ti ti-shield-lock"></i> 已知来源与封禁
+            </a>
+        </div>
+    </div>
+
+    {{if eq .Tab "logs"}}
+    <!-- ==================== TAB 1: 拉取记录 ==================== -->
+    <section class="card bg-base-100 shadow">
+        <div class="card-body p-4">
+            <form method="get" action="/admin/audit" class="flex flex-wrap items-end gap-3">
+                <input type="hidden" name="tab" value="logs">
+                <label class="form-control">
+                    <span class="label-text text-xs mb-1">Profile</span>
+                    <select name="slug" class="select select-bordered select-sm">
+                        <option value="">全部 Profile</option>
+                        {{range .Slugs}}
+                        <option value="{{.}}" {{if eq $.FilterSlug .}}selected{{end}}>{{.}}</option>
+                        {{end}}
+                    </select>
+                </label>
+                <label class="form-control">
+                    <span class="label-text text-xs mb-1">IP 地址</span>
+                    <input type="text" name="ip" value="{{.FilterIP}}" placeholder="精确匹配 IP"
+                           class="input input-bordered input-sm font-mono w-48">
+                </label>
+                <label class="form-control">
+                    <span class="label-text text-xs mb-1">状态</span>
+                    <select name="status" class="select select-bordered select-sm">
+                        <option value="" {{if eq .FilterStatus ""}}selected{{end}}>全部</option>
+                        <option value="200" {{if eq .FilterStatus "200"}}selected{{end}}>200 成功</option>
+                        <option value="404" {{if eq .FilterStatus "404"}}selected{{end}}>404 未找到/拒绝</option>
+                        <option value="blocked" {{if eq .FilterStatus "blocked"}}selected{{end}}>仅已封禁拦截</option>
+                    </select>
+                </label>
+                <label class="label cursor-pointer gap-2 pb-1">
+                    <input type="checkbox" name="unknown" value="1" class="checkbox checkbox-sm checkbox-warning"
+                           {{if .OnlyUnknown}}checked{{end}}>
+                    <span class="label-text text-sm">仅看未知来源</span>
+                </label>
+                <button type="submit" class="btn btn-primary btn-sm gap-1">
+                    <i class="ti ti-filter"></i> 筛选
+                </button>
+                {{if or .FilterSlug .FilterIP .FilterStatus .OnlyUnknown}}
+                <a href="/admin/audit?tab=logs" class="btn btn-ghost btn-sm">重置</a>
+                {{end}}
+                <div class="ml-auto text-xs text-base-content/60 self-center">
+                    共 {{.TotalCount}} 条记录
+                </div>
+            </form>
+        </div>
+    </section>
+
+    {{if .IPRelation}}
+    <!-- IP 跨 Profile 关联卡片 -->
+    <section class="card bg-base-100 shadow border border-primary/30">
+        <div class="card-body p-5 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                    <i class="ti ti-world text-primary text-xl"></i>
+                    <span class="font-mono font-bold text-base">{{.IPRelation.IP}}</span>
+                    {{if .IPRelation.KnownName}}
+                        <span class="badge badge-success badge-sm">{{.IPRelation.KnownName}}</span>
+                    {{else}}
+                        <span class="badge badge-warning badge-sm">未知来源</span>
+                    {{end}}
+                    {{if .IPRelation.IsHosting}}
+                        <span class="badge badge-info badge-outline badge-sm">机房/代理</span>
+                    {{end}}
+                    {{if .IPRelation.IsBlockedNow}}
+                        <span class="badge badge-error badge-sm">已在封禁列表</span>
+                    {{end}}
+                </div>
+                {{if not .IPRelation.IsBlockedNow}}
+                <form method="post" action="/admin/audit/blocks" class="m-0">
+                    <input type="hidden" name="pattern" value="{{.IPRelation.IP}}">
+                    <input type="hidden" name="slug" value="">
+                    <input type="hidden" name="note" value="审计页一键全局封禁">
+                    <input type="hidden" name="redirect" value="/admin/audit?tab=logs&ip={{.IPRelation.IP}}">
+                    <button type="submit" class="btn btn-error btn-xs gap-1">
+                        <i class="ti ti-ban"></i> 全局封禁此 IP
+                    </button>
+                </form>
+                {{end}}
+            </div>
+            <div class="grid gap-3 md:grid-cols-3 text-sm">
+                <div>
+                    <div class="text-xs text-base-content/50">归属地 / 运营商</div>
+                    <div class="mt-0.5">{{if .IPRelation.Location}}{{.IPRelation.Location}}{{else}}查询中…{{end}}</div>
+                </div>
+                <div>
+                    <div class="text-xs text-base-content/50">拉取过的 Profile（共 {{.IPRelation.TotalCount}} 次）</div>
+                    <div class="flex flex-wrap gap-1 mt-1">
+                        {{range .IPRelation.Slugs}}
+                        <a href="/admin/audit?tab=logs&slug={{.Slug}}&ip={{$.IPRelation.IP}}"
+                           class="badge badge-ghost badge-sm font-mono">{{.Slug}} ×{{.Count}}</a>
+                        {{end}}
+                    </div>
+                </div>
+                <div>
+                    <div class="text-xs text-base-content/50">首次 / 最近活跃</div>
+                    <div class="text-xs mt-1 space-y-0.5">
+                        <div>首次：{{template "localDatetime" dict "TS" .IPRelation.FirstSeenAt "Fallback" "—"}}</div>
+                        <div>最近：{{template "localDatetime" dict "TS" .IPRelation.LastSeenAt "Fallback" "—"}}</div>
+                    </div>
+                </div>
+            </div>
+            {{if .IPRelation.UserAgents}}
+            <div>
+                <div class="text-xs text-base-content/50 mb-1">使用过的 User-Agent</div>
+                <div class="flex flex-wrap gap-1">
+                    {{range .IPRelation.UserAgents}}
+                    <span class="badge badge-outline badge-sm font-mono">{{.}}</span>
+                    {{end}}
+                </div>
+            </div>
+            {{end}}
+        </div>
+    </section>
+    {{end}}
+
+    <section class="card bg-base-100 shadow">
+        <div class="card-body p-0">
+            {{if not .Logs}}
+            <div class="p-10 text-center text-base-content/50">
+                <i class="ti ti-history text-3xl block mb-2"></i>
+                暂无匹配的拉取记录
+            </div>
+            {{else}}
+            <div class="overflow-x-auto">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>时间</th>
+                            <th>Profile</th>
+                            <th>来源识别</th>
+                            <th>客户端 IP</th>
+                            <th>归属地 / 运营商</th>
+                            <th>User-Agent</th>
+                            <th>状态</th>
+                            <th class="text-right">操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {{range .Logs}}
+                        <tr class="{{if .Blocked}}bg-error/5{{end}}">
+                            <td class="whitespace-nowrap text-xs">
+                                {{template "localDatetime" dict "TS" .CreatedAt "Fallback" "—"}}
+                            </td>
+                            <td>
+                                <a href="/admin/audit?tab=logs&slug={{.Slug}}"
+                                   class="badge badge-ghost badge-sm font-mono">{{.Slug}}</a>
+                            </td>
+                            <td class="whitespace-nowrap">
+                                {{if .Blocked}}
+                                    <span class="badge badge-error badge-sm" title="{{.BlockReason}}">已拦截</span>
+                                {{else if .KnownName}}
+                                    <span class="badge badge-success badge-sm">{{.KnownName}}</span>
+                                {{else}}
+                                    <span class="badge badge-warning badge-outline badge-sm">未知来源</span>
+                                {{end}}
+                            </td>
+                            <td class="font-mono text-xs whitespace-nowrap">
+                                <a href="/admin/audit?tab=logs&ip={{.ClientIP}}"
+                                   class="link link-hover text-primary" title="点击查看此 IP 跨 Profile 记录">{{.ClientIP}}</a>
+                            </td>
+                            <td class="text-xs max-w-xs">
+                                <span>{{if .Location}}{{.Location}}{{else}}<span class="opacity-50">解析中…</span>{{end}}</span>
+                                {{if .IsHosting}}
+                                    <span class="badge badge-info badge-outline badge-xs ml-1">机房</span>
+                                {{end}}
+                            </td>
+                            <td class="font-mono text-xs max-w-xs truncate" title="{{.UserAgent}}">
+                                {{if .UserAgent}}{{.UserAgent}}{{else}}<span class="opacity-40">—</span>{{end}}
+                            </td>
+                            <td class="whitespace-nowrap">
+                                {{if eq .StatusCode 200}}
+                                    <span class="badge badge-success badge-outline badge-xs">200</span>
+                                {{else}}
+                                    <span class="badge badge-error badge-outline badge-xs">{{.StatusCode}}</span>
+                                {{end}}
+                            </td>
+                            <td class="text-right whitespace-nowrap">
+                                {{if .IsBlockedNow}}
+                                    <span class="text-xs text-error/70">已封禁</span>
+                                {{else}}
+                                    <div class="dropdown dropdown-end">
+                                        <label tabindex="0" class="btn btn-ghost btn-xs text-error" title="封禁此 IP">
+                                            <i class="ti ti-ban"></i>
+                                        </label>
+                                        <div tabindex="0" class="dropdown-content z-30 menu p-2 shadow-lg bg-base-100 rounded-box border border-base-300 w-44 text-left space-y-1">
+                                            <form method="post" action="/admin/audit/blocks" class="m-0">
+                                                <input type="hidden" name="pattern" value="{{.ClientIP}}">
+                                                <input type="hidden" name="slug" value="{{.Slug}}">
+                                                <input type="hidden" name="note" value="封禁 {{.Slug}}">
+                                                <input type="hidden" name="redirect" value="/admin/audit?tab=logs&slug={{$.FilterSlug}}&ip={{$.FilterIP}}">
+                                                <button type="submit" class="btn btn-ghost btn-xs w-full justify-start text-error">
+                                                    仅封 {{.Slug}}
+                                                </button>
+                                            </form>
+                                            <form method="post" action="/admin/audit/blocks" class="m-0">
+                                                <input type="hidden" name="pattern" value="{{.ClientIP}}">
+                                                <input type="hidden" name="slug" value="">
+                                                <input type="hidden" name="note" value="全局封禁">
+                                                <input type="hidden" name="redirect" value="/admin/audit?tab=logs&slug={{$.FilterSlug}}&ip={{$.FilterIP}}">
+                                                <button type="submit" class="btn btn-ghost btn-xs w-full justify-start text-error">
+                                                    全局封禁
+                                                </button>
+                                            </form>
+                                        </div>
+                                    </div>
+                                {{end}}
+                            </td>
+                        </tr>
+                        {{end}}
+                    </tbody>
+                </table>
+            </div>
+
+            {{if gt .TotalPages 1}}
+            <div class="flex items-center justify-between px-4 py-3 border-t border-base-200 text-xs">
+                <span>第 {{.Page}} / {{.TotalPages}} 页</span>
+                <div class="join">
+                    {{if gt .Page 1}}
+                    <a class="join-item btn btn-xs"
+                       href="/admin/audit?tab=logs&slug={{.FilterSlug}}&ip={{.FilterIP}}&status={{.FilterStatus}}{{if .OnlyUnknown}}&unknown=1{{end}}&page={{sub .Page 1}}">上一页</a>
+                    {{end}}
+                    {{if lt .Page .TotalPages}}
+                    <a class="join-item btn btn-xs"
+                       href="/admin/audit?tab=logs&slug={{.FilterSlug}}&ip={{.FilterIP}}&status={{.FilterStatus}}{{if .OnlyUnknown}}&unknown=1{{end}}&page={{add .Page 1}}">下一页</a>
+                    {{end}}
+                </div>
+            </div>
+            {{end}}
+            {{end}}
+        </div>
+    </section>
+
+    {{else if eq .Tab "clients"}}
+    <!-- ==================== TAB 2: 客户端画像 ==================== -->
+    <section class="card bg-base-100 shadow">
+        <div class="card-body p-4 flex flex-wrap items-center justify-between gap-3">
+            <form method="get" action="/admin/audit" class="flex flex-wrap items-center gap-2">
+                <input type="hidden" name="tab" value="clients">
+                <select name="slug" class="select select-bordered select-sm">
+                    <option value="">全部 Profile</option>
+                    {{range .Slugs}}
+                    <option value="{{.}}" {{if eq $.FilterSlug .}}selected{{end}}>{{.}}</option>
+                    {{end}}
+                </select>
+                <button type="submit" class="btn btn-primary btn-sm">筛选</button>
+                {{if .FilterSlug}}
+                <a href="/admin/audit?tab=clients" class="btn btn-ghost btn-sm">全部</a>
+                {{end}}
+            </form>
+            <div class="text-xs text-base-content/60">
+                按「Profile + 归属地/运营商 + User-Agent」聚合，48 小时内首次出现的未知组合会标记 <span class="badge badge-warning badge-xs">NEW</span>
+            </div>
+        </div>
+    </section>
+
+    <section class="card bg-base-100 shadow">
+        <div class="card-body p-0">
+            {{if not .Fingerprints}}
+            <div class="p-10 text-center text-base-content/50">暂无客户端画像数据</div>
+            {{else}}
+            <div class="overflow-x-auto">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>Profile</th>
+                            <th>来源标签</th>
+                            <th>归属地 / 运营商</th>
+                            <th>User-Agent</th>
+                            <th>次数 / IP数</th>
+                            <th>首次出现</th>
+                            <th>最近活跃</th>
+                            <th>示例 IP</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {{range .Fingerprints}}
+                        <tr>
+                            <td>
+                                <a href="/admin/audit?tab=logs&slug={{.Slug}}"
+                                   class="badge badge-ghost badge-sm font-mono">{{.Slug}}</a>
+                            </td>
+                            <td class="whitespace-nowrap">
+                                {{if .KnownName}}
+                                    <span class="badge badge-success badge-sm">{{.KnownName}}</span>
+                                {{else}}
+                                    <span class="badge badge-warning badge-outline badge-sm">未知</span>
+                                    {{if .IsNew}}
+                                        <span class="badge badge-error badge-xs ml-1">NEW</span>
+                                    {{end}}
+                                {{end}}
+                            </td>
+                            <td class="text-xs">
+                                {{.Location}}
+                                {{if .IsHosting}}<span class="badge badge-info badge-outline badge-xs ml-1">机房</span>{{end}}
+                            </td>
+                            <td class="font-mono text-xs max-w-xs truncate" title="{{.UserAgent}}">{{.UserAgent}}</td>
+                            <td class="text-xs whitespace-nowrap">{{.Count}} 次 / {{.UniqueIPs}} IP</td>
+                            <td class="text-xs whitespace-nowrap">
+                                {{template "localDatetime" dict "TS" .FirstSeenAt "Fallback" "—"}}
+                            </td>
+                            <td class="text-xs whitespace-nowrap">
+                                {{template "localDatetime" dict "TS" .LastSeenAt "Fallback" "—"}}
+                            </td>
+                            <td class="font-mono text-xs whitespace-nowrap">
+                                <a href="/admin/audit?tab=logs&ip={{.SampleIP}}" class="link link-hover text-primary">{{.SampleIP}}</a>
+                            </td>
+                        </tr>
+                        {{end}}
+                    </tbody>
+                </table>
+            </div>
+            {{end}}
+        </div>
+    </section>
+
+    {{else}}
+    <!-- ==================== TAB 3: 已知来源与封禁 ==================== -->
+    <div class="grid gap-6 lg:grid-cols-2">
+
+        <!-- 已知来源（DDNS / 固定IP / 地区+UA） -->
+        <section class="card bg-base-100 shadow">
+            <div class="card-body p-5 space-y-4">
+                <div>
+                    <h2 class="card-title text-base gap-2">
+                        <i class="ti ti-tag text-success"></i> 已知来源打标
+                    </h2>
+                    <p class="text-xs text-base-content/60 mt-1">
+                        配置 DDNS 域名（每 5 分钟自动解析）、固定 IP/网段、或「地区 + UA」规则，命中后审计页自动显示绿色备注。
+                    </p>
+                </div>
+
+                <form method="post" action="/admin/audit/sources" class="space-y-3 bg-base-200/60 p-4 rounded-box"
+                      x-data="{ matchType: 'DDNS' }">
+                    <div class="grid gap-3 sm:grid-cols-2">
+                        <label class="form-control">
+                            <span class="label-text text-xs mb-1">显示名称 *</span>
+                            <input type="text" name="name" required placeholder="例如：国内家宽 / 我的 iPhone"
+                                   class="input input-bordered input-sm">
+                        </label>
+                        <label class="form-control">
+                            <span class="label-text text-xs mb-1">匹配类型 *</span>
+                            <select name="matchType" x-model="matchType" class="select select-bordered select-sm">
+                                <option value="DDNS">DDNS 域名（动态 IP）</option>
+                                <option value="IP">固定 IP 或网段（CIDR）</option>
+                                <option value="REGION_UA">地区 / 运营商 / UA 组合</option>
+                            </select>
+                        </label>
+                    </div>
+
+                    <template x-if="matchType === 'DDNS'">
+                        <label class="form-control">
+                            <span class="label-text text-xs mb-1">DDNS 域名（需灰云直连解析，勿套 CF 橙云）*</span>
+                            <input type="text" name="matchValue" required placeholder="例如：home.example.com"
+                                   class="input input-bordered input-sm font-mono">
+                        </label>
+                    </template>
+
+                    <template x-if="matchType === 'IP'">
+                        <label class="form-control">
+                            <span class="label-text text-xs mb-1">IP 地址或 CIDR 网段 *</span>
+                            <input type="text" name="matchValue" required placeholder="例如：211.10.54.216 或 141.11.146.0/24"
+                                   class="input input-bordered input-sm font-mono">
+                        </label>
+                    </template>
+
+                    <template x-if="matchType === 'REGION_UA'">
+                        <div class="grid gap-3 sm:grid-cols-3">
+                            <label class="form-control">
+                                <span class="label-text text-xs mb-1">国家码（可选）</span>
+                                <input type="text" name="countryFilter" placeholder="CN / JP"
+                                       class="input input-bordered input-sm font-mono">
+                            </label>
+                            <label class="form-control">
+                                <span class="label-text text-xs mb-1">省市/运营商包含</span>
+                                <input type="text" name="regionFilter" placeholder="泰安 / 联通"
+                                       class="input input-bordered input-sm">
+                            </label>
+                            <label class="form-control">
+                                <span class="label-text text-xs mb-1">UA 包含</span>
+                                <input type="text" name="matchValue" placeholder="Stash/5.1"
+                                       class="input input-bordered input-sm font-mono">
+                            </label>
+                        </div>
+                    </template>
+
+                    <div class="flex items-center justify-between gap-2 pt-1">
+                        <input type="text" name="note" placeholder="备注（可选）"
+                               class="input input-bordered input-sm flex-1">
+                        <button type="submit" class="btn btn-primary btn-sm gap-1">
+                            <i class="ti ti-plus"></i> 添加
+                        </button>
+                    </div>
+                </form>
+
+                {{if not .KnownSources}}
+                <div class="text-sm text-base-content/50 text-center py-6">还没有配置已知来源</div>
+                {{else}}
+                <div class="space-y-2">
+                    {{range .KnownSources}}
+                    <div class="p-3 rounded-box border border-base-300 flex flex-wrap items-start justify-between gap-2 {{if not .Enabled}}opacity-50{{end}}">
+                        <div class="min-w-0 flex-1 space-y-1">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="font-semibold text-sm">{{.Name}}</span>
+                                <span class="badge badge-ghost badge-xs font-mono">{{.MatchType}}</span>
+                                {{if not .Enabled}}<span class="badge badge-xs">已停用</span>{{end}}
+                            </div>
+                            <div class="text-xs font-mono text-base-content/70 break-all">
+                                {{if eq .MatchType "REGION_UA"}}
+                                    {{if .CountryFilter}}国家={{.CountryFilter}} {{end}}
+                                    {{if .RegionFilter}}地区~{{.RegionFilter}} {{end}}
+                                    {{if .MatchValue}}UA~{{.MatchValue}}{{end}}
+                                {{else}}
+                                    {{.MatchValue}}
+                                {{end}}
+                            </div>
+                            {{if eq .MatchType "DDNS"}}
+                            <div class="text-xs text-base-content/60">
+                                当前解析：{{if .ResolvedIPs}}<span class="font-mono text-success">{{.ResolvedIPs}}</span>{{else}}<span class="text-warning">未解析</span>{{end}}
+                                {{if not (isZeroTime .LastResolvedAt)}}
+                                    （{{template "localDatetime" dict "TS" .LastResolvedAt "Fallback" "—"}}）
+                                {{end}}
+                            </div>
+                            {{end}}
+                            {{if .Note}}<div class="text-xs text-base-content/50">{{.Note}}</div>{{end}}
+                        </div>
+                        <div class="flex items-center gap-1 shrink-0">
+                            {{if eq .MatchType "DDNS"}}
+                            <form method="post" action="/admin/audit/sources/{{.ID}}/resolve" class="m-0">
+                                <button type="submit" class="btn btn-ghost btn-xs" title="立即解析 DNS">
+                                    <i class="ti ti-refresh"></i>
+                                </button>
+                            </form>
+                            {{end}}
+                            <form method="post" action="/admin/audit/sources/{{.ID}}/toggle" class="m-0">
+                                <button type="submit" class="btn btn-ghost btn-xs" title="{{if .Enabled}}停用{{else}}启用{{end}}">
+                                    <i class="ti {{if .Enabled}}ti-player-pause{{else}}ti-player-play{{end}}"></i>
+                                </button>
+                            </form>
+                            <form id="del-src-{{.ID}}" method="post" action="/admin/audit/sources/{{.ID}}/delete" class="m-0"></form>
+                            <button type="button" form="del-src-{{.ID}}"
+                                    class="btn btn-ghost btn-xs text-error confirm-action"
+                                    data-kind="danger" data-message="确定删除已知来源「{{.Name}}」吗？">
+                                <i class="ti ti-trash"></i>
+                            </button>
+                        </div>
+                    </div>
+                    {{end}}
+                </div>
+                {{end}}
+            </div>
+        </section>
+
+        <!-- IP / 网段封禁列表 -->
+        <section class="card bg-base-100 shadow">
+            <div class="card-body p-5 space-y-4">
+                <div>
+                    <h2 class="card-title text-base gap-2">
+                        <i class="ti ti-ban text-error"></i> IP / 网段封禁列表
+                    </h2>
+                    <p class="text-xs text-base-content/60 mt-1">
+                        命中封禁规则的客户端拉取订阅时直接返回 404，不影响其他正常 IP。
+                    </p>
+                </div>
+
+                <form method="post" action="/admin/audit/blocks" class="space-y-3 bg-base-200/60 p-4 rounded-box">
+                    <input type="hidden" name="redirect" value="/admin/audit?tab=rules">
+                    <div class="grid gap-3 sm:grid-cols-2">
+                        <label class="form-control">
+                            <span class="label-text text-xs mb-1">IP 或 CIDR 网段 *</span>
+                            <input type="text" name="pattern" required placeholder="例如：1.2.3.4 或 1.2.3.0/24"
+                                   class="input input-bordered input-sm font-mono">
+                        </label>
+                        <label class="form-control">
+                            <span class="label-text text-xs mb-1">作用范围</span>
+                            <select name="slug" class="select select-bordered select-sm">
+                                <option value="">全局（所有 Profile）</option>
+                                {{range .ProfileSlugs}}
+                                <option value="{{.}}">仅限 Profile: {{.}}</option>
+                                {{end}}
+                            </select>
+                        </label>
+                    </div>
+                    <div class="flex items-center justify-between gap-2">
+                        <input type="text" name="note" placeholder="封禁原因 / 备注（可选）"
+                               class="input input-bordered input-sm flex-1">
+                        <button type="submit" class="btn btn-error btn-sm gap-1">
+                            <i class="ti ti-ban"></i> 添加封禁
+                        </button>
+                    </div>
+                </form>
+
+                {{if not .IPBlocks}}
+                <div class="text-sm text-base-content/50 text-center py-6">当前没有封禁任何 IP</div>
+                {{else}}
+                <div class="space-y-2">
+                    {{range .IPBlocks}}
+                    <div class="p-3 rounded-box border border-base-300 flex flex-wrap items-center justify-between gap-2 {{if not .Enabled}}opacity-50{{end}}">
+                        <div class="min-w-0 flex-1 space-y-0.5">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="font-mono font-semibold text-sm">{{.Pattern}}</span>
+                                {{if .Slug}}
+                                    <span class="badge badge-warning badge-outline badge-xs font-mono">仅 {{.Slug}}</span>
+                                {{else}}
+                                    <span class="badge badge-error badge-outline badge-xs">全局</span>
+                                {{end}}
+                                {{if not .Enabled}}<span class="badge badge-xs">已暂停</span>{{end}}
+                            </div>
+                            {{if .Note}}<div class="text-xs text-base-content/60">{{.Note}}</div>{{end}}
+                            <div class="text-xs text-base-content/40">
+                                添加于 {{template "localDatetime" dict "TS" .CreatedAt "Fallback" "—"}}
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1 shrink-0">
+                            <form method="post" action="/admin/audit/blocks/{{.ID}}/toggle" class="m-0">
+                                <button type="submit" class="btn btn-ghost btn-xs" title="{{if .Enabled}}暂停封禁{{else}}恢复封禁{{end}}">
+                                    <i class="ti {{if .Enabled}}ti-player-pause{{else}}ti-player-play{{end}}"></i>
+                                </button>
+                            </form>
+                            <form id="del-blk-{{.ID}}" method="post" action="/admin/audit/blocks/{{.ID}}/delete" class="m-0"></form>
+                            <button type="button" form="del-blk-{{.ID}}"
+                                    class="btn btn-ghost btn-xs text-error confirm-action"
+                                    data-kind="danger" data-message="确定移除封禁规则 {{.Pattern}} 吗？">
+                                <i class="ti ti-trash"></i>
+                            </button>
+                        </div>
+                    </div>
+                    {{end}}
+                </div>
+                {{end}}
+            </div>
+        </section>
+
+    </div>
+    {{end}}
+
+</main>
+
+{{template "flash" .}}
+</body>
+</html>
+{{end}}

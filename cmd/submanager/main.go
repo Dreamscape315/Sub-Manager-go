@@ -3,12 +3,17 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
+	"syscall"
+	"time"
 
 	"github.com/akatsukisky/sub-manager-go/internal/domain"
 	"github.com/akatsukisky/sub-manager-go/internal/scheduler"
@@ -38,34 +43,74 @@ func main() {
 	airportRepo := domain.NewAirportRepo(db)
 	profileRepo := domain.NewProfileRepo(db)
 	settingsRepo := domain.NewSettingsRepo(db)
+	auditRepo := domain.NewAuditRepo(db)
 
 	settingsService := service.NewSettingsService(settingsRepo)
 	fetcher := service.NewAirportFetcher(airportRepo, settingsService)
 	subconverterClient := service.NewSubconverterClient(settingsService)
 	synthesizer := service.NewProfileSynthesizer(profileRepo, airportRepo, settingsService, subconverterClient)
 	orchestrator := service.NewRefreshOrchestrator(airportRepo, profileRepo, fetcher, synthesizer)
+	geoLookup := service.NewGeoLookupService(auditRepo)
+	ddnsResolver := service.NewDDNSResolver(auditRepo)
+	auditService := service.NewAuditService(auditRepo, geoLookup)
+
+	rootCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
 
 	sched := scheduler.New(orchestrator, settingsService)
 	sched.Start()
-	defer sched.Stop()
+	geoLookup.Start(rootCtx)
+	ddnsResolver.Start(rootCtx)
 
 	deps := &web.Deps{
 		Airports:     airportRepo,
 		Profiles:     profileRepo,
+		AuditRepo:    auditRepo,
 		Settings:     settingsService,
 		Fetcher:      fetcher,
 		Synthesizer:  synthesizer,
 		Orchestrator: orchestrator,
+		Audit:        auditService,
+		GeoLookup:    geoLookup,
+		DDNS:         ddnsResolver,
 		ServerPort:   port,
 		DemoEnabled:  demoEnabled,
 	}
 	handler := web.NewRouter(deps)
 
 	addr := fmt.Sprintf(":%d", port)
-	slog.Info("starting sub-manager-go", "addr", addr, "dbPath", dbPath, "demoEnabled", demoEnabled)
-	if err := http.ListenAndServe(addr, handler); err != nil {
-		slog.Error("server exited", "err", err)
-		os.Exit(1)
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		slog.Info("starting sub-manager-go", "addr", addr, "dbPath", dbPath, "demoEnabled", demoEnabled)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			slog.Error("server exited", "err", err)
+			os.Exit(1)
+		}
+	case <-rootCtx.Done():
+		slog.Info("shutdown signal received, draining server...")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			slog.Warn("http server shutdown error", "err", err)
+		}
+		sched.Stop()
+		ddnsResolver.Stop()
+		geoLookup.Stop()
+		slog.Info("sub-manager-go stopped cleanly")
 	}
 }
 

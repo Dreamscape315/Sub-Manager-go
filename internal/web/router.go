@@ -37,6 +37,16 @@ func NewRouter(d *Deps) http.Handler {
 	mux.HandleFunc("POST /admin/profiles/{id}/synthesize", d.ProfilesSynthesizeNow)
 	mux.HandleFunc("GET /admin/profiles/{id}/preview", d.ProfilesPreview)
 
+	// Admin: audit, known sources & IP blocklist.
+	mux.HandleFunc("GET /admin/audit", d.AuditView)
+	mux.HandleFunc("POST /admin/audit/sources", d.AuditKnownSourceCreate)
+	mux.HandleFunc("POST /admin/audit/sources/{id}/resolve", d.AuditKnownSourceResolve)
+	mux.HandleFunc("POST /admin/audit/sources/{id}/toggle", d.AuditKnownSourceToggle)
+	mux.HandleFunc("POST /admin/audit/sources/{id}/delete", d.AuditKnownSourceDelete)
+	mux.HandleFunc("POST /admin/audit/blocks", d.AuditBlockCreate)
+	mux.HandleFunc("POST /admin/audit/blocks/{id}/toggle", d.AuditBlockToggle)
+	mux.HandleFunc("POST /admin/audit/blocks/{id}/delete", d.AuditBlockDelete)
+
 	// Admin: settings.
 	mux.HandleFunc("GET /admin/settings", d.SettingsView)
 	mux.HandleFunc("POST /admin/settings", d.SettingsSave)

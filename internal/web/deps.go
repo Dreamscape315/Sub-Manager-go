@@ -10,10 +10,14 @@ import (
 type Deps struct {
 	Airports     *domain.AirportRepo
 	Profiles     *domain.ProfileRepo
+	AuditRepo    *domain.AuditRepo
 	Settings     *service.SettingsService
 	Fetcher      *service.AirportFetcher
 	Synthesizer  *service.ProfileSynthesizer
 	Orchestrator *service.RefreshOrchestrator
+	Audit        *service.AuditService
+	GeoLookup    *service.GeoLookupService
+	DDNS         *service.DDNSResolver
 	ServerPort   int
 	DemoEnabled  bool
 }

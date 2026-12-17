@@ -14,10 +14,28 @@ import (
 // keeps Cloudflare's edge cache from serving stale content after a refresh.
 func (d *Deps) Subscribe(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
+	clientIP := service.ExtractClientIP(r)
+	country := service.ExtractCountry(r)
+
+	if d.Audit != nil {
+		if blocked, reason := d.Audit.CheckBlocked(clientIP, slug); blocked {
+			d.Audit.RecordAccess(r, slug, clientIP, country, http.StatusNotFound, true, reason)
+			http.NotFound(w, r)
+			return
+		}
+	}
+
 	profile, err := d.Profiles.FindBySlug(slug)
 	if err != nil || profile == nil || !profile.Enabled || !profile.HasCachedContent() {
+		if d.Audit != nil {
+			d.Audit.RecordAccess(r, slug, clientIP, country, http.StatusNotFound, false, "")
+		}
 		http.NotFound(w, r)
 		return
+	}
+
+	if d.Audit != nil {
+		d.Audit.RecordAccess(r, slug, clientIP, country, http.StatusOK, false, "")
 	}
 
 	contentType := profile.CachedContentType
